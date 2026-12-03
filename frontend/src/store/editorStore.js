@@ -41,6 +41,7 @@ const useEditorStore = create((set, get) => ({
   toasts: [],
 
   // ── Settings ──
+  modelSize: 'base',
   analysisSettings: {
     threshold: 0.5,
     minDuration: 5,
@@ -126,6 +127,8 @@ const useEditorStore = create((set, get) => ({
     set({ segments })
   },
 
+  setModelSize: (modelSize) => set({ modelSize }),
+
   setAnalysisSettings: (settings) =>
     set(state => ({
       analysisSettings: { ...state.analysisSettings, ...settings }
@@ -154,7 +157,9 @@ const useEditorStore = create((set, get) => ({
   /** Reset everything for a new session */
   reset: () => {
     const state = get()
-    if (state.videoUrl) URL.revokeObjectURL(state.videoUrl)
+    if (state.videoUrl && state.videoUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(state.videoUrl)
+    }
     set({
       jobId: null,
       status: 'idle',

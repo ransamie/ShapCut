@@ -3,7 +3,15 @@
  * Thin wrapper over the FastAPI backend endpoints.
  */
 
-const BASE = 'http://127.0.0.1:8000/api'
+export const API_ORIGIN = import.meta.env?.VITE_API_URL || 'http://127.0.0.1:8000'
+const BASE = `${API_ORIGIN}/api`
+
+export function resolveApiUrl(urlPath) {
+  if (!urlPath) return ''
+  if (/^https?:\/\//i.test(urlPath)) return urlPath
+  const normalized = urlPath.startsWith('/') ? urlPath : `/${urlPath}`
+  return `${API_ORIGIN}${normalized}`
+}
 
 async function request(method, path, body = null, isFormData = false) {
   const opts = {
@@ -13,12 +21,34 @@ async function request(method, path, body = null, isFormData = false) {
   if (body) {
     opts.body = isFormData ? body : JSON.stringify(body)
   }
-  const res = await fetch(`${BASE}${path}`, opts)
+
+  let res
+  try {
+    res = await fetch(`${BASE}${path}`, opts)
+  } catch (err) {
+    throw new Error('Local AI engine is not reachable (port 8000). Wait a moment or click Retry.')
+  }
+
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))
     throw new Error(err.detail || `HTTP ${res.status}`)
   }
   return res.json()
+}
+
+// ---------- Health ----------
+
+export async function checkHealth() {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 2000)
+  try {
+    const res = await fetch(`${BASE}/health`, { signal: controller.signal })
+    return res.ok
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // ---------- Upload ----------

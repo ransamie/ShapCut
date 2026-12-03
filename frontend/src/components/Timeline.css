@@ -85,13 +85,13 @@
   position: absolute;
   top: 0;
   height: 100%;
-  background: rgba(0, 184, 148, 0.25);
-  border: 1px solid #00b894;
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid var(--color-green);
   border-radius: 2px;
-  pointer-events: auto; /* Allow dragging handles */
+  pointer-events: auto;
 }
 .timeline-cut.active {
-  background: rgba(0, 184, 148, 0.45);
+  background: rgba(16, 185, 129, 0.35);
   z-index: 5;
 }
 
@@ -102,7 +102,7 @@
   bottom: 0;
   width: 8px;
   cursor: ew-resize;
-  background: rgba(0, 184, 148, 0.8);
+  background: rgba(16, 185, 129, 0.85);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -124,24 +124,24 @@
   top: 0;
   bottom: 0;
   width: 2px;
-  background: var(--color-green);
+  background: var(--color-accent-light);
   z-index: 100;
   pointer-events: none;
-  box-shadow: 0 0 10px rgba(0, 255, 128, 0.5);
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.55);
 }
 
 .timeline-playhead::after {
   content: '';
   position: absolute;
-  top: 0; /* Keep inside the bounds so it doesn't get clipped */
+  top: 0;
   left: 50%;
   transform: translateX(-50%);
-  width: 14px;
-  height: 14px;
-  background: var(--color-green);
+  width: 12px;
+  height: 12px;
+  background: var(--color-accent-light);
   border: 2px solid #fff;
   border-radius: 50%;
-  box-shadow: 0 2px 5px rgba(0,0,0,0.5);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
   pointer-events: none;
 }
 

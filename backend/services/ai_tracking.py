@@ -1,7 +1,7 @@
 import os
 import subprocess
 import logging
-from services.video_editor import FFMPEG_CMD
+import services.video_editor as ve
 
 logger = logging.getLogger("shapcut.ai_tracking")
 
@@ -86,8 +86,9 @@ def apply_ai_tracking(input_path: str, output_path: str, crf: int = 23, subtitle
     logger.info("Analysis complete. Starting fast render...")
 
     # 2. Fast Render via FFmpeg stdin
+    ve._check_ffmpeg()
     cmd_out = [
-        FFMPEG_CMD, "-y",
+        ve.FFMPEG_CMD, "-y",
         "-f", "rawvideo",
         "-vcodec", "rawvideo",
         "-s", f"{target_w}x{orig_h}",

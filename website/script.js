@@ -8,18 +8,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const userAgent = window.navigator.userAgent.toLowerCase();
     let detectedOS = 'windows'; // default fallback
     let osName = 'Windows';
-    let downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-Setup-1.0.0.exe';
+    let downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-Setup-1.1.0.exe';
     let fileExt = '.exe';
 
     if (userAgent.indexOf('mac') !== -1) {
         detectedOS = 'mac';
         osName = 'macOS';
-        downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-1.0.0.dmg';
+        downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-1.1.0-arm64.dmg';
         fileExt = '.dmg';
     } else if (userAgent.indexOf('linux') !== -1 || userAgent.indexOf('x11') !== -1) {
         detectedOS = 'linux';
         osName = 'Linux';
-        downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-1.0.0.AppImage';
+        downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-1.1.0.AppImage';
         fileExt = '.AppImage';
     }
 

@@ -9,16 +9,18 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   background: var(--color-surface-2);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-hover);
   color: var(--color-text);
   padding: 6px 12px;
-  border-radius: 8px;
-  font-size: 0.85rem;
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.2s ease;
-  min-height: 34px;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+  min-height: 36px;
 }
 
 .dropdown-trigger:hover, .dropdown-trigger.active {
@@ -26,10 +28,16 @@
   background: var(--color-surface-3);
 }
 
+.dropdown-label-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dropdown-icon {
-  margin-left: 8px;
   color: var(--color-text-muted);
-  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  flex-shrink: 0;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), color var(--transition-fast);
 }
 .dropdown-icon.open {
   transform: rotate(180deg);
@@ -37,17 +45,18 @@
 }
 
 .dropdown-menu-portal {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   background: var(--color-surface);
-  backdrop-filter: blur(12px);
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  padding: 6px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8);
-  animation: dropdownFadeIn 0.15s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-  /* Font needs to be inherited manually since it's rendered in body */
-  font-family: inherit;
+  border: 1px solid var(--color-border-hover);
+  border-radius: var(--radius-md);
+  padding: 5px;
+  box-shadow: var(--shadow-lg);
+  font-family: var(--font-sans);
   color: var(--color-text);
-  width: max-content;
+  max-height: 260px;
+  overflow-y: auto;
 }
 
 .dropdown-item {
@@ -56,30 +65,22 @@
   background: transparent;
   border: none;
   color: var(--color-text-muted);
-  padding: 8px 12px;
-  font-size: 0.85rem;
-  border-radius: 6px;
+  padding: 8px 10px;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: all 0.15s ease;
-  margin-bottom: 2px;
-}
-
-.dropdown-item:last-child {
-  margin-bottom: 0;
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .dropdown-item:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--color-surface-2);
   color: var(--color-text);
 }
 
 .dropdown-item.selected {
-  background: var(--color-accent-glow);
+  background: var(--color-accent-soft);
   color: var(--color-accent-light);
   font-weight: 600;
-}
-
-@keyframes dropdownFadeIn {
-  from { opacity: 0; transform: translateY(-8px) scale(0.98); }
-  to   { opacity: 1; transform: translateY(0)   scale(1); }
 }

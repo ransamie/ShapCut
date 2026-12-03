@@ -1,15 +1,15 @@
 /**
- * ProgressModal — Full-screen overlay shown during long operations
+ * ProgressModal — Compact floating progress card shown during active AI/FFmpeg tasks.
  */
 import { useEffect, useRef, useState } from 'react'
 import useEditorStore from '../store/editorStore'
 import './ProgressModal.css'
 
 const STEP_LABELS = {
-  transcription: 'Extracting Captions',
-  correction: 'Correcting Errors',
-  analysis: 'AI Analysis',
-  export: 'Exporting Video',
+  transcription: 'Transcribing speech',
+  correction: 'Cleaning captions',
+  analysis: 'Finding best clips',
+  export: 'Rendering short clips',
 }
 
 export default function ProgressModal() {
@@ -36,13 +36,12 @@ export default function ProgressModal() {
       return
     }
 
-    // Only compute ETA if we have meaningful progress (e.g., > 5%)
     if (pct > 5 && pct < 100) {
       const elapsedMs = Date.now() - startRef.current
       const msPerPct = elapsedMs / pct
       const msRemaining = msPerPct * (100 - pct)
-      
-      if (msRemaining > 0 && msRemaining < 3600000) { // Limit to 1 hr for sanity
+
+      if (msRemaining > 0 && msRemaining < 3600000) {
         const totalSecs = Math.floor(msRemaining / 1000)
         const m = Math.floor(totalSecs / 60)
         const s = totalSecs % 60
@@ -58,21 +57,28 @@ export default function ProgressModal() {
   const label = STEP_LABELS[progress.step] || progress.step || 'Processing…'
 
   return (
-    <div className="progress-widget-container">
+    <aside className="progress-widget-container" aria-label="Task progress">
       <div className="modal-card animate-fade-in">
         <div className="widget-header">
-          <div className="spinner-small" />
-          <h3 className="modal-title">{label}</h3>
+          <div className="spinner" aria-hidden="true" />
+          <div className="widget-title-group">
+            <h3 className="modal-title">{label}</h3>
+            <p className="modal-message" role="status" aria-live="polite">
+              {progress.message || 'Working locally…'}
+            </p>
+          </div>
         </div>
-        <p className="modal-message">{progress.message || 'Please wait…'}</p>
-        <div className="progress-bar" style={{ marginTop: '12px' }}>
-          <div className="progress-fill" style={{ width: `${pct}%` }} />
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <progress
+          className="native-progress"
+          max={100}
+          value={pct > 0 ? pct : undefined}
+          aria-label={label}
+        />
+        <div className="modal-meta-row">
           <span className="modal-pct">{pct.toFixed(0)}%</span>
-          {etaStr && <span className="modal-eta" style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>{etaStr}</span>}
+          {etaStr && <span className="modal-eta">{etaStr}</span>}
         </div>
       </div>
-    </div>
+    </aside>
   )
 }

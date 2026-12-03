@@ -33,90 +33,204 @@ import sys
 FFMPEG_CMD = "ffmpeg"
 FFPROBE_CMD = "ffprobe"
 
-def _check_ffmpeg() -> None:
-    """Check if ffmpeg is available on PATH, otherwise download it."""
-    global FFMPEG_CMD, FFPROBE_CMD
-    
-    # 1. Check directory of running python executable (packaged backend)
-    exe_dir = Path(sys.executable).parent
-    exe_ffmpeg = exe_dir / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
-    exe_ffprobe = exe_dir / ("ffprobe.exe" if sys.platform == "win32" else "ffprobe")
-    if exe_ffmpeg.exists():
-        FFMPEG_CMD = str(exe_ffmpeg)
-        if exe_ffprobe.exists():
-            FFPROBE_CMD = str(exe_ffprobe)
-        return
 
-    # 2. Check SHAPCUT_FFMPEG_PATH from Electron
-    env_ffmpeg = os.environ.get("SHAPCUT_FFMPEG_PATH")
-    if env_ffmpeg and Path(env_ffmpeg).exists():
-        FFMPEG_CMD = env_ffmpeg
-        ffprobe_path = Path(env_ffmpeg).with_name("ffprobe.exe" if sys.platform == "win32" else "ffprobe")
-        if ffprobe_path.exists():
-            FFPROBE_CMD = str(ffprobe_path)
-        else:
-            parent_bin = Path(env_ffmpeg).parent
-            found = list(parent_bin.glob("**/ffprobe*"))
-            if found:
-                FFPROBE_CMD = str(found[0])
-                try:
-                    shutil.copy2(found[0], ffprobe_path)
-                    FFPROBE_CMD = str(ffprobe_path)
-                except Exception:
-                    pass
-        return
+def _is_valid_binary(path: Optional[Path]) -> bool:
+    """Return True if path points to a non-empty binary file (skipping WindowsApps stubs)."""
+    if not path:
+        return False
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+        if sys.platform == "win32" and "\\microsoft\\windowsapps\\" in str(path).lower():
+            return False
+        if sys.platform != "win32" and not os.access(path, os.X_OK):
+            return False
+        return True
+    except OSError:
+        return False
 
-    # 3. Check AppData/ShapCut/bin (Windows standard install location)
+
+def _get_user_bin_dir() -> Path:
+    """Return ShapCut's persistent per-user bin directory matching Electron userData/bin."""
     if sys.platform == "win32":
-        appdata = os.environ.get("APPDATA", "")
+        appdata = os.environ.get("APPDATA")
         if appdata:
-            appdata_bin = Path(appdata) / "ShapCut" / "bin"
-            app_ffmpeg = appdata_bin / "ffmpeg.exe"
-            app_ffprobe = appdata_bin / "ffprobe.exe"
-            if app_ffmpeg.exists():
-                FFMPEG_CMD = str(app_ffmpeg)
-                if app_ffprobe.exists():
-                    FFPROBE_CMD = str(app_ffprobe)
-                return
+            return Path(appdata) / "ShapCut" / "bin"
+    elif sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ShapCut" / "bin"
+    else:
+        xdg_config = os.environ.get("XDG_CONFIG_HOME")
+        base = Path(xdg_config) if xdg_config else Path.home() / ".config"
+        return base / "ShapCut" / "bin"
+    return Path(__file__).parent.parent / "bin"
 
-    # 4. Check system PATH
-    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+
+def _get_system_search_dirs() -> list[Path]:
+    """Return system PATH directories followed by common OS install locations."""
+    dirs: list[Path] = []
+    seen: set[str] = set()
+
+    def add_dir(p: Optional[Path]) -> None:
+        if not p:
+            return
+        key = str(p).lower() if sys.platform == "win32" else str(p)
+        if key not in seen:
+            seen.add(key)
+            dirs.append(p)
+
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        cleaned = entry.strip().strip('"')
+        if cleaned:
+            add_dir(Path(cleaned))
+
+    if sys.platform == "win32":
+        program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        program_files_x86 = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        local_appdata = os.environ.get("LOCALAPPDATA", "")
+        program_data = Path(os.environ.get("ProgramData", r"C:\ProgramData"))
+        home = Path.home()
+
+        add_dir(Path(r"C:\ffmpeg\bin"))
+        add_dir(Path(r"C:\ffmpeg"))
+        add_dir(program_files / "ffmpeg" / "bin")
+        add_dir(program_files_x86 / "ffmpeg" / "bin")
+        if local_appdata:
+            add_dir(Path(local_appdata) / "Microsoft" / "WinGet" / "Links")
+            add_dir(Path(local_appdata) / "Programs" / "ffmpeg" / "bin")
+            winget_pkgs = Path(local_appdata) / "Microsoft" / "WinGet" / "Packages"
+            if winget_pkgs.is_dir():
+                try:
+                    for pkg in winget_pkgs.iterdir():
+                        if pkg.is_dir() and "ffmpeg" in pkg.name.lower():
+                            for match in pkg.glob("**/ffmpeg.exe"):
+                                if _is_valid_binary(match):
+                                    add_dir(match.parent)
+                                    break
+                except OSError:
+                    pass
+        add_dir(program_data / "chocolatey" / "bin")
+        add_dir(home / "scoop" / "shims")
+        add_dir(home / "scoop" / "apps" / "ffmpeg" / "current" / "bin")
+    elif sys.platform == "darwin":
+        for d in ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin"):
+            add_dir(Path(d))
+        add_dir(Path.home() / ".local" / "bin")
+    else:
+        for d in ("/usr/local/bin", "/usr/bin", "/bin", "/snap/bin", "/var/lib/flatpak/exports/bin"):
+            add_dir(Path(d))
+        add_dir(Path.home() / ".local" / "bin")
+
+    return dirs
+
+
+def _find_pair_in_dirs(dirs: list[Path], exe_name: str, probe_name: str) -> tuple[Optional[str], Optional[str]]:
+    first_ffmpeg: Optional[str] = None
+    first_ffprobe: Optional[str] = None
+    for d in dirs:
+        ff = d / exe_name
+        fp = d / probe_name
+        has_ff = _is_valid_binary(ff)
+        has_fp = _is_valid_binary(fp)
+        if has_ff and has_fp:
+            return str(ff), str(fp)
+        if has_ff and not first_ffmpeg:
+            first_ffmpeg = str(ff)
+        if has_fp and not first_ffprobe:
+            first_ffprobe = str(fp)
+    return first_ffmpeg, first_ffprobe
+
+
+def _check_ffmpeg() -> None:
+    """Resolve ffmpeg & ffprobe: explicit Electron env -> PC PATH/common dirs -> user cache -> local dirs -> download."""
+    global FFMPEG_CMD, FFPROBE_CMD
+
+    exe_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    probe_name = "ffprobe.exe" if sys.platform == "win32" else "ffprobe"
+
+    # 1. Check explicit paths supplied by Electron (SHAPCUT_FFMPEG_PATH / SHAPCUT_FFPROBE_PATH)
+    env_ffmpeg = os.environ.get("SHAPCUT_FFMPEG_PATH")
+    env_ffprobe = os.environ.get("SHAPCUT_FFPROBE_PATH")
+    resolved_ffmpeg = env_ffmpeg if env_ffmpeg and _is_valid_binary(Path(env_ffmpeg)) else None
+    resolved_ffprobe = env_ffprobe if env_ffprobe and _is_valid_binary(Path(env_ffprobe)) else None
+    if resolved_ffmpeg and not resolved_ffprobe:
+        sibling_probe = Path(resolved_ffmpeg).with_name(probe_name)
+        if _is_valid_binary(sibling_probe):
+            resolved_ffprobe = str(sibling_probe)
+
+    if resolved_ffmpeg and resolved_ffprobe:
+        FFMPEG_CMD = resolved_ffmpeg
+        FFPROBE_CMD = resolved_ffprobe
         return
 
-    bin_dir = Path(__file__).parent.parent / "bin"
-    ffmpeg_exe = bin_dir / "ffmpeg.exe"
-    ffprobe_exe = bin_dir / "ffprobe.exe"
+    # 2. Check the user's PC first (system PATH + common OS install locations)
+    pc_ff, pc_fp = _find_pair_in_dirs(_get_system_search_dirs(), exe_name, probe_name)
+    if not pc_ff:
+        which_ff = shutil.which("ffmpeg")
+        if which_ff and _is_valid_binary(Path(which_ff)):
+            pc_ff = which_ff
+    if not pc_fp:
+        which_fp = shutil.which("ffprobe")
+        if which_fp and _is_valid_binary(Path(which_fp)):
+            pc_fp = which_fp
 
-    if ffmpeg_exe.exists() and ffprobe_exe.exists():
-        FFMPEG_CMD = str(ffmpeg_exe)
-        FFPROBE_CMD = str(ffprobe_exe)
+    resolved_ffmpeg = resolved_ffmpeg or pc_ff
+    resolved_ffprobe = resolved_ffprobe or pc_fp
+    if resolved_ffmpeg and resolved_ffprobe:
+        FFMPEG_CMD = resolved_ffmpeg
+        FFPROBE_CMD = resolved_ffprobe
+        return
+
+    # 3. Check ShapCut's persistent per-user bin cache (preserved across reinstalls/updates)
+    user_bin_dir = _get_user_bin_dir()
+    cache_ff, cache_fp = _find_pair_in_dirs([user_bin_dir], exe_name, probe_name)
+    resolved_ffmpeg = resolved_ffmpeg or cache_ff
+    resolved_ffprobe = resolved_ffprobe or cache_fp
+    if resolved_ffmpeg and resolved_ffprobe:
+        FFMPEG_CMD = resolved_ffmpeg
+        FFPROBE_CMD = resolved_ffprobe
+        return
+
+    # 4. Check local dev / packaged backend directories
+    local_dirs = [
+        Path(__file__).parent.parent / "bin",
+        Path(sys.executable).parent,
+    ]
+    local_ff, local_fp = _find_pair_in_dirs(local_dirs, exe_name, probe_name)
+    resolved_ffmpeg = resolved_ffmpeg or local_ff
+    resolved_ffprobe = resolved_ffprobe or local_fp
+    if resolved_ffmpeg and resolved_ffprobe:
+        FFMPEG_CMD = resolved_ffmpeg
+        FFPROBE_CMD = resolved_ffprobe
         return
 
     if sys.platform != "win32":
         raise EnvironmentError(
-            "ffmpeg is not installed or not on PATH. "
+            "ffmpeg/ffprobe is not installed or not on PATH. "
             "Please install it via your package manager (e.g. apt install ffmpeg or brew install ffmpeg)"
         )
 
-    logger.info("FFmpeg not found on PATH. Downloading commercial-safe LGPL FFmpeg...")
-    bin_dir.mkdir(exist_ok=True)
-    zip_path = bin_dir / "ffmpeg.zip"
+    logger.info("FFmpeg not found on PC. Downloading commercial-safe LGPL FFmpeg into user cache...")
+    user_bin_dir.mkdir(parents=True, exist_ok=True)
+    ffmpeg_exe = user_bin_dir / "ffmpeg.exe"
+    ffprobe_exe = user_bin_dir / "ffprobe.exe"
+    zip_path = user_bin_dir / "ffmpeg.zip"
     url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
-    
+
     urllib.request.urlretrieve(url, zip_path)
-    
+
     logger.info("Extracting FFmpeg...")
     with zipfile.ZipFile(zip_path, 'r') as zip_ref:
         for file_info in zip_ref.infolist():
             if file_info.filename.endswith('ffmpeg.exe'):
                 file_info.filename = "ffmpeg.exe"
-                zip_ref.extract(file_info, bin_dir)
+                zip_ref.extract(file_info, user_bin_dir)
             elif file_info.filename.endswith('ffprobe.exe'):
                 file_info.filename = "ffprobe.exe"
-                zip_ref.extract(file_info, bin_dir)
-                
-    zip_path.unlink()
-    
+                zip_ref.extract(file_info, user_bin_dir)
+
+    if zip_path.exists():
+        zip_path.unlink()
+
     FFMPEG_CMD = str(ffmpeg_exe)
     FFPROBE_CMD = str(ffprobe_exe)
     logger.info("LGPL FFmpeg downloaded successfully.")
