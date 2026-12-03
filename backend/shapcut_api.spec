@@ -37,13 +37,6 @@ try:
 except Exception as e:
     print(f"Warning finding silero_vad: {e}")
 
-# Bundle FFmpeg and FFprobe directly if available in backend/bin or APPDATA
-for search_dir in [Path(SPECPATH) / "bin", Path(os.environ.get("APPDATA", "")) / "ShapCut" / "bin"]:
-    for bin_name in ["ffmpeg.exe", "ffmpeg", "ffprobe.exe", "ffprobe"]:
-        candidate = search_dir / bin_name
-        if candidate.exists():
-            datas.append((str(candidate), "."))
-
 a = Analysis(
     [os.path.join(SPECPATH, 'main.py')],
     pathex=[SPECPATH],

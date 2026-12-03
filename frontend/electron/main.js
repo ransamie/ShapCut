@@ -1,6 +1,7 @@
 import { app, BrowserWindow } from 'electron'
 import path from 'path'
 import fs from 'fs'
+import { execSync } from 'child_process'
 import { fileURLToPath } from 'url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -10,11 +11,15 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('ShapCut')
 }
 
-function createWindow() {
+function createWindow(onReady = null) {
   const mainWindow = new BrowserWindow({
-    width: 1400,
-    height: 900,
-    title: 'ShapCut Editor',
+    width: 1360,
+    height: 860,
+    minWidth: 1024,
+    minHeight: 680,
+    title: 'ShapCut',
+    backgroundColor: '#09090b',
+    show: false,
     autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: true,
@@ -23,11 +28,24 @@ function createWindow() {
     }
   })
 
+  let shown = false
+  const showWindow = () => {
+    if (shown) return
+    shown = true
+    if (!mainWindow.isDestroyed()) mainWindow.show()
+    onReady?.()
+  }
+
+  mainWindow.once('ready-to-show', showWindow)
+  setTimeout(showWindow, 3000)
+
   if (app.isPackaged) {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
   } else {
     mainWindow.loadURL('http://localhost:5173')
   }
+
+  return mainWindow
 }
 
 let backendProcess = null
@@ -36,7 +54,7 @@ let backendProcess = null
  * Poll http://127.0.0.1:8000/api/health until it responds or we time out.
  * Returns true if healthy, false if timed out.
  */
-async function waitForBackend(timeoutMs = 30000, intervalMs = 500) {
+async function waitForBackend(timeoutMs = 30000, intervalMs = 500, onProgress = null) {
   const { default: http } = await import('http')
   const start = Date.now()
 
@@ -54,9 +72,11 @@ async function waitForBackend(timeoutMs = 30000, intervalMs = 500) {
     }
 
     function retry() {
-      if (Date.now() - start > timeoutMs) {
+      const elapsed = Date.now() - start
+      if (elapsed > timeoutMs) {
         resolve(false)
       } else {
+        onProgress?.(elapsed)
         setTimeout(check, intervalMs)
       }
     }
@@ -67,11 +87,13 @@ async function waitForBackend(timeoutMs = 30000, intervalMs = 500) {
 
 async function startApplication() {
   const splashWindow = new BrowserWindow({
-    width: 400,
-    height: 500,
+    width: 460,
+    height: 290,
     frame: false,
+    resizable: false,
     transparent: false,
-    backgroundColor: '#0f172a',
+    roundedCorners: true,
+    backgroundColor: '#0b0c10',
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false
@@ -91,16 +113,24 @@ async function startApplication() {
     // Step 1 — FFmpeg
     step('step-ffmpeg', 'active', '', 5)
     const { ensureDependencies } = await import('./downloader.js')
-    const ffmpegPath = await ensureDependencies(splashWindow)
+    const { ffmpegPath, ffprobePath } = await ensureDependencies(splashWindow)
     process.env.SHAPCUT_FFMPEG_PATH = ffmpegPath
+    if (ffprobePath) {
+      process.env.SHAPCUT_FFPROBE_PATH = ffprobePath
+    }
     step('step-ffmpeg', 'done', '', 33)
 
     // Step 2 — Backend
     step('step-backend', 'active', 'Launching AI engine...', 40)
 
-    // Augment PATH with local bin directory
+    // Augment PATH with resolved FFmpeg/FFprobe directories and local bin directory
     const binDir = path.join(app.getPath('userData'), 'bin')
-    process.env.PATH = `${binDir}${path.delimiter}${process.env.PATH}`
+    const extraPathDirs = [...new Set([
+      path.dirname(ffmpegPath),
+      ffprobePath ? path.dirname(ffprobePath) : null,
+      binDir,
+    ].filter(Boolean))]
+    process.env.PATH = `${extraPathDirs.join(path.delimiter)}${path.delimiter}${process.env.PATH || ''}`
 
     // Setup persistent logging
     const { default: os } = await import('os')
@@ -142,30 +172,33 @@ async function startApplication() {
     }
 
     // Poll until backend is healthy
-    const isReady = await waitForBackend(30000, 500, (elapsed) => {
+    const backendTimeout = app.isPackaged ? 30000 : 3000
+    const isReady = await waitForBackend(backendTimeout, 500, (elapsed) => {
       const secs = Math.round(elapsed / 1000)
       step('step-backend', 'active', `Waiting for AI engine... ${secs}s`, 40 + Math.min(secs, 20))
     })
 
     if (isReady) {
-      step('step-backend', 'done', '', 70)
+      step('step-backend', 'done', 'AI engine ready', 70)
     } else {
-      step('step-backend', 'error', 'AI engine did not respond in time', 70)
+      step('step-backend', 'error', 'AI engine did not respond yet', 70)
     }
 
     // Step 3 — Ready
-    step('step-ready', 'active', 'Opening editor...', 90)
-    await new Promise(r => setTimeout(r, 400))
-    step('step-ready', 'done', '', 100)
-    await new Promise(r => setTimeout(r, 300))
+    step('step-ready', 'active', 'Opening workspace...', 90)
+    await new Promise(r => setTimeout(r, 250))
+    step('step-ready', 'done', 'Workspace ready', 100)
 
-    createWindow()
-    splashWindow.close()
+    const closeSplash = () => {
+      if (!splashWindow.isDestroyed()) splashWindow.close()
+    }
+    createWindow(closeSplash)
 
   } catch (err) {
     console.error('[Electron] Startup error:', err)
-    createWindow()
-    splashWindow.close()
+    createWindow(() => {
+      if (!splashWindow.isDestroyed()) splashWindow.close()
+    })
   }
 }
 
@@ -173,7 +206,6 @@ function cleanExit() {
   if (backendProcess && backendProcess.pid) {
     try {
       if (process.platform === 'win32') {
-        const { execSync } = require('child_process')
         execSync(`taskkill /pid ${backendProcess.pid} /T /F`, { stdio: 'ignore' })
       } else {
         backendProcess.kill('SIGTERM')

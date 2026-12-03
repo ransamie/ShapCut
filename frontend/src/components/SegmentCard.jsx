@@ -49,8 +49,14 @@ export default function SegmentCard({ cut, index, onSeek }) {
           <Clock size={11} />
           {formatDuration(duration)}
         </div>
-        <button className="btn btn-icon" onClick={handleRemove} title="Remove cut">
-          <Trash2 size={13} />
+        <button
+          type="button"
+          className="btn btn-icon"
+          onClick={handleRemove}
+          title="Remove clip"
+          aria-label={`Remove clip ${index + 1}`}
+        >
+          <Trash2 size={13} aria-hidden="true" />
         </button>
       </div>
 

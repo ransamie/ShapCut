@@ -1,26 +1,43 @@
+.uploader-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+}
+
 .uploader {
-  border: 2px dashed var(--color-border);
+  flex: 1;
+  min-height: 310px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px dashed var(--color-border-hover);
   border-radius: var(--radius-xl);
-  padding: 64px 32px;
+  padding: 36px 32px;
   text-align: center;
   cursor: pointer;
-  transition: all var(--transition-base);
+  transition: border-color var(--transition-base), background-color var(--transition-base), box-shadow var(--transition-base), transform var(--transition-fast);
   position: relative;
-  background: var(--color-surface);
-  user-select: none;
+  background:
+    radial-gradient(80% 60% at 50% 0%, rgba(14, 165, 233, 0.06), transparent 70%),
+    var(--color-surface);
 }
 
 .uploader:hover {
   border-color: var(--color-accent);
-  background: rgba(108, 92, 231, 0.04);
-  box-shadow: 0 0 40px var(--color-accent-glow);
+  background:
+    radial-gradient(80% 60% at 50% 0%, rgba(14, 165, 233, 0.1), transparent 70%),
+    var(--color-surface);
+  box-shadow: 0 0 0 1px rgba(14, 165, 233, 0.16);
 }
 
 .uploader.dragging {
   border-color: var(--color-accent-light);
-  background: rgba(108, 92, 231, 0.1);
-  box-shadow: 0 0 60px var(--color-accent-glow);
-  transform: scale(1.01);
+  border-style: solid;
+  background: rgba(14, 165, 233, 0.09);
+  box-shadow: 0 0 32px rgba(14, 165, 233, 0.18);
+  transform: scale(1.005);
 }
 
 .uploader.uploading {
@@ -34,138 +51,130 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-}
-
-.uploader-content h3 {
-  font-size: 1.4rem;
-  font-weight: 700;
-  color: var(--color-text);
-  margin: 0;
-}
-
-.uploader-content p {
-  color: var(--color-text-muted);
-  font-size: 0.9rem;
-  margin: 0;
+  gap: 10px;
+  max-width: 380px;
 }
 
 .uploader-icon {
-  width: 80px;
-  height: 80px;
+  width: 58px;
+  height: 58px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--color-surface-2);
-  border-radius: var(--radius-xl);
-  color: var(--color-accent);
-  margin-bottom: 8px;
-  transition: all var(--transition-base);
-}
-.uploader:hover .uploader-icon {
-  background: rgba(108, 92, 231, 0.15);
-  box-shadow: var(--shadow-accent);
-}
-.uploader-icon.uploading {
+  border: 1px solid var(--color-border-hover);
+  border-radius: var(--radius-lg);
   color: var(--color-accent-light);
-  animation: glow 2s ease-in-out infinite;
+  margin-bottom: 4px;
+  transition: background-color var(--transition-base), border-color var(--transition-base);
+}
+
+.uploader:hover .uploader-icon {
+  background: var(--color-accent-soft);
+  border-color: rgba(14, 165, 233, 0.35);
+}
+
+.uploader-content h2 {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--color-text);
+  letter-spacing: -0.015em;
+}
+
+.uploader-content p {
+  color: var(--color-text-muted);
+  font-size: 0.86rem;
+}
+
+.uploader-browse-btn {
+  margin-top: 8px;
+  min-height: 42px;
+  padding: 0 22px;
 }
 
 .uploader-formats {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   justify-content: center;
   margin-top: 8px;
 }
 
 .format-tag {
-  background: var(--color-surface-3);
-  color: var(--color-text-muted);
+  background: var(--color-surface-2);
+  color: var(--color-text-dim);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-full);
-  padding: 3px 10px;
-  font-size: 0.75rem;
+  padding: 2px 9px;
+  font-size: 0.72rem;
   font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .uploader-progress {
-  width: 200px;
+  width: 220px;
   margin-top: 8px;
 }
 
 .uploader-error {
   display: flex;
   align-items: center;
+  gap: 8px;
+  color: #fca5a5;
+  font-size: 0.83rem;
+  background: var(--color-red-soft);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+}
+
+.path-disclosure {
+  padding: 10px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.path-summary {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  margin-top: 16px;
-  color: var(--color-red);
-  font-size: 0.85rem;
-  background: rgba(225, 112, 85, 0.1);
-  border: 1px solid rgba(225, 112, 85, 0.3);
-  border-radius: var(--radius-sm);
-  padding: 8px 14px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--color-text-dim);
+  cursor: pointer;
+  list-style: none;
+  transition: color var(--transition-fast);
 }
-
-.uploader-wrapper {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
+.path-summary::-webkit-details-marker {
+  display: none;
 }
-
-.uploader-path-input {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 24px;
-}
-
-.path-divider {
-  display: flex;
-  align-items: center;
-  width: 100%;
+.path-summary:hover {
   color: var(--color-text-muted);
-  font-size: 0.85rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 1px;
 }
 
-.path-divider::before,
-.path-divider::after {
-  content: '';
-  flex: 1;
-  border-bottom: 1px solid var(--color-border);
+.path-chevron {
+  transition: transform var(--transition-fast);
 }
-
-.path-divider span {
-  padding: 0 16px;
+.path-disclosure[open] .path-chevron {
+  transform: rotate(90deg);
 }
 
 .path-form {
   display: flex;
-  width: 100%;
-  gap: 12px;
+  gap: 8px;
+  margin-top: 10px;
 }
 
-.path-form .text-input {
+.path-text-input {
   flex: 1;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  padding: 0 16px;
-  height: 48px;
-  border-radius: var(--radius-md);
-  color: var(--color-text);
-  font-family: monospace;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
 }
 
-.path-form .text-input:focus {
-  border-color: var(--color-accent);
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(108, 92, 231, 0.2);
-}
-
-.path-btn {
-  height: 48px;
-  padding: 0 24px;
+@media (prefers-reduced-motion: reduce) {
+  .uploader, .uploader.dragging {
+    transform: none;
+    transition: none;
+  }
 }

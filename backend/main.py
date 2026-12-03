@@ -108,7 +108,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ShapCut API",
     description="AI-powered video editor backend",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -169,7 +169,7 @@ def _segments_from_dict(data: list[dict]) -> list[TranscriptSegment]:
 # ---------------------------------------------------------------------------
 @app.get("/api/health", tags=["System"])
 async def health():
-    return {"status": "ok", "service": "ShapCut API v1.0.0"}
+    return {"status": "ok", "service": "ShapCut API v1.1.0"}
 
 
 # ---------------------------------------------------------------------------

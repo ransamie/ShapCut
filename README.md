@@ -30,7 +30,7 @@ ShapCut is distributed as a single packaged executable for Windows, Mac, and Lin
 2. Download the installer for your platform (`.exe`, `.dmg`, or `.AppImage`).
 3. Run the installer.
 
-*Note: On your very first launch, ShapCut will automatically securely download the required open-source FFmpeg binaries directly into your local AppData folder. An active internet connection is required only for this initial setup.*
+*Note: On launch, ShapCut first checks if FFmpeg is already installed on your PC (system `PATH` and standard install locations). Only if it is missing will ShapCut automatically download the required open-source FFmpeg binaries once into your local AppData/config folder (`userData/bin`), so future installs and updates won't re-download or reinstall it.*
 
 ---
 

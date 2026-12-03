@@ -200,12 +200,24 @@ export default function Timeline({ videoRef }) {
         <TimelineTimeDisplay duration={duration} />
         
         <div className="timeline-zoom-controls">
-          <button className="btn-icon" onClick={() => handleZoom(-1)} disabled={zoomLevel <= 1}>
-            <ZoomOut size={14} />
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={() => handleZoom(-1)}
+            disabled={zoomLevel <= 1}
+            aria-label="Zoom out timeline"
+          >
+            <ZoomOut size={14} aria-hidden="true" />
           </button>
           <span className="zoom-level">{zoomLevel}x</span>
-          <button className="btn-icon" onClick={() => handleZoom(1)} disabled={zoomLevel >= 100}>
-            <ZoomIn size={14} />
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={() => handleZoom(1)}
+            disabled={zoomLevel >= 100}
+            aria-label="Zoom in timeline"
+          >
+            <ZoomIn size={14} aria-hidden="true" />
           </button>
         </div>
       </div>

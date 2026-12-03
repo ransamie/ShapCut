@@ -63,7 +63,7 @@
 }
 
 .segment-row.active {
-  background: rgba(108, 92, 231, 0.08);
+  background: var(--color-accent-soft);
   border-left-color: var(--color-accent);
 }
 
@@ -77,13 +77,12 @@
 
 /* Impact highlighting */
 .segment-row.high .seg-text { color: var(--color-text); }
-.segment-row.medium .seg-text { color: rgba(232, 232, 240, 0.8); }
+.segment-row.medium .seg-text { color: rgba(250, 250, 250, 0.85); }
 .segment-row.low .seg-text { color: var(--color-text-muted); }
 
-/* Background tint by impact - REMOVED for cleaner look */
 .segment-row.high { background-color: transparent; }
 .segment-row.high:hover { background-color: var(--color-surface-2); }
-.segment-row.high.marked { background-color: rgba(0, 184, 148, 0.05); }
+.segment-row.high.marked { background-color: var(--color-green-soft); }
 
 /* ── Parts ── */
 .seg-mark-btn {

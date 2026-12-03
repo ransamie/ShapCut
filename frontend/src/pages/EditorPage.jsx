@@ -1,26 +1,18 @@
 /**
- * EditorPage — The main video editing workspace.
+ * EditorPage — Unified minimalist ShapCut desktop workspace.
  *
- * Layout:
- *   ┌─────────────────────────────────────────────────────┐
- *   │  Topbar: title, pipeline controls                   │
- *   ├──────────────┬──────────────────────┬───────────────┤
- *   │ Left         │ Center               │ Right         │
- *   │ Transcript   │ Video player         │ AI Cuts       │
- *   │ Editor       │ + Timeline           │ + Export      │
- *   │              │                      │               │
- *   └──────────────┴──────────────────────┴───────────────┘
+ * Clear 4-step flow:
+ *   1. Import Video → 2. Captions → 3. Pick Clips → 4. Export
  */
 import { useRef, useEffect, useCallback, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import {
-  ArrowLeft, Scissors, Wand2, CheckCheck,
-  FileUp, BarChart3, Plus, Sliders, RefreshCw, AlertCircle, Download, Film
+  Scissors, Sparkles, CheckCheck, BarChart3, Plus, Sliders,
+  RefreshCw, Download, Film, ArrowRight, HelpCircle, Check, FolderPlus, AlertCircle
 } from 'lucide-react'
 import useEditorStore from '../store/editorStore'
 import { useShallow } from 'zustand/react/shallow'
 import {
-  transcribeJob, correctJob, analyzeJob,
+  checkHealth, transcribeJob, correctJob, analyzeJob,
   getSegments, updateCuts, openEventStream, pollJobUntil
 } from '../api/client'
 import VideoUploader from '../components/VideoUploader'
@@ -37,22 +29,23 @@ import './EditorPage.css'
 function ToastContainer() {
   const { toasts, removeToast } = useEditorStore()
   return (
-    <div className="toast-container">
+    <div className="toast-container" aria-live="polite">
       {toasts.map(t => (
-        <div
+        <button
           key={t.id}
+          type="button"
           className={`toast ${t.type}`}
           onClick={() => removeToast(t.id)}
         >
-          {t.message}
-        </div>
+          <span>{t.message}</span>
+        </button>
       ))}
     </div>
   )
 }
 
-// ── Custom Stepper Input ────────────────────────────────────────────────────
-function Stepper({ value, min, max, step = 1, onChange }) {
+// ── Numeric Stepper ──────────────────────────────────────────────────────────
+function Stepper({ id, value, min, max, step = 1, onChange, label }) {
   const [localValue, setLocalValue] = useState(value)
 
   useEffect(() => {
@@ -65,10 +58,6 @@ function Stepper({ value, min, max, step = 1, onChange }) {
     onChange(clamped)
   }
 
-  const dec = () => commitChange(value - step)
-  const inc = () => commitChange(value + step)
-
-  const handleChange = (e) => setLocalValue(e.target.value)
   const handleBlur = () => {
     const parsed = parseInt(localValue, 10)
     if (isNaN(parsed)) {
@@ -80,135 +69,211 @@ function Stepper({ value, min, max, step = 1, onChange }) {
 
   return (
     <div className="stepper">
-      <button className="stepper-btn" onClick={dec} type="button" aria-label="Decrease">−</button>
-      <input 
-        type="number" 
-        className="stepper-input" 
-        value={localValue} 
-        onChange={handleChange} 
+      <button
+        type="button"
+        className="stepper-btn"
+        onClick={() => commitChange(value - step)}
+        aria-label={`Decrease ${label}`}
+      >
+        −
+      </button>
+      <input
+        id={id}
+        type="number"
+        className="stepper-input"
+        value={localValue}
+        onChange={e => setLocalValue(e.target.value)}
         onBlur={handleBlur}
         min={min}
         max={max}
         step={step}
       />
-      <button className="stepper-btn" onClick={inc} type="button" aria-label="Increase">+</button>
+      <button
+        type="button"
+        className="stepper-btn"
+        onClick={() => commitChange(value + step)}
+        aria-label={`Increase ${label}`}
+      >
+        +
+      </button>
     </div>
   )
 }
 
-// ── Analysis Settings Panel (docked right) ────────────────────────────────────
-function AnalysisSettingsModal({ onClose, onApply }) {
+// ── AI Clip Rules Dialog (Native <dialog>) ───────────────────────────────────
+function AnalysisSettingsDialog({ open, onClose, onApply }) {
   const { analysisSettings, setAnalysisSettings } = useEditorStore()
   const [local, setLocal] = useState({ ...analysisSettings })
+  const dialogRef = useRef(null)
+
+  useEffect(() => {
+    if (open) setLocal({ ...analysisSettings })
+  }, [open, analysisSettings])
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    if (open && !dialog.open) {
+      dialog.showModal()
+    } else if (!open && dialog.open) {
+      dialog.close()
+    }
+  }, [open])
 
   return (
-    <div className="settings-panel-backdrop" onClick={onClose}>
-      <aside className="settings-panel" onClick={e => e.stopPropagation()}>
-
-        {/* Header */}
+    <dialog
+      ref={dialogRef}
+      className="settings-dialog"
+      aria-labelledby="ai-settings-title"
+      onClose={onClose}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose()
+      }}
+    >
+      <div className="settings-dialog-inner">
         <div className="settings-panel-header">
           <div className="settings-panel-title">
-            <Sliders size={15} />
-            <span>AI Settings</span>
+            <Sliders size={15} aria-hidden="true" />
+            <h1 id="ai-settings-title">AI Clip Rules</h1>
           </div>
-          <button className="settings-panel-close" onClick={onClose} aria-label="Close">✕</button>
-        </div>
-
-        {/* Body */}
-        <div className="settings-panel-body">
-
-          {/* Impact Threshold */}
-          <div className="settings-field">
-            <div className="settings-field-header">
-              <label className="settings-label">Impact Threshold</label>
-              <span className="settings-value-badge">{Math.round(local.threshold * 100)}%</span>
-            </div>
-            <p className="settings-hint">Minimum score for a moment to become a short.</p>
-            <input type="range" min={10} max={90} step={5}
-              value={local.threshold * 100}
-              onChange={e => setLocal(s => ({ ...s, threshold: e.target.value / 100 }))}
-              className="range-input" />
-            <div className="range-labels"><span>More clips</span><span>Fewer clips</span></div>
-          </div>
-
-          {/* Min Duration */}
-          <div className="settings-field">
-            <div className="settings-field-header">
-              <label className="settings-label">Min Clip Duration</label>
-              <span className="settings-value-badge">{local.minDuration}s</span>
-            </div>
-            <p className="settings-hint">Clips shorter than this are skipped.</p>
-            <Stepper value={local.minDuration} min={3} max={60}
-              onChange={v => setLocal(s => ({ ...s, minDuration: v }))} />
-          </div>
-
-          {/* Max Duration */}
-          <div className="settings-field">
-            <div className="settings-field-header">
-              <label className="settings-label">Max Clip Duration</label>
-              <span className="settings-value-badge">{local.maxDuration}s</span>
-            </div>
-            <p className="settings-hint">Clips longer than this are dropped.</p>
-            <Stepper value={local.maxDuration} min={10} max={300} step={5}
-              onChange={v => setLocal(s => ({ ...s, maxDuration: v }))} />
-          </div>
-
-          {/* Max Shorts */}
-          <div className="settings-field">
-            <div className="settings-field-header">
-              <label className="settings-label">Max Shorts</label>
-              <span className="settings-value-badge">{local.maxShorts}</span>
-            </div>
-            <p className="settings-hint">Hard cap on how many clips the AI picks.</p>
-            <Stepper value={local.maxShorts} min={1} max={20}
-              onChange={v => setLocal(s => ({ ...s, maxShorts: v }))} />
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="settings-panel-footer">
-          <button className="btn btn-ghost" onClick={onClose}>Discard</button>
-          <button className="btn btn-primary" onClick={() => { setAnalysisSettings(local); onApply(local); onClose() }}>
-            Apply
+          <button
+            type="button"
+            className="settings-panel-close"
+            onClick={onClose}
+            aria-label="Close AI clip rules"
+          >
+            ✕
           </button>
         </div>
-      </aside>
-    </div>
+
+        <div className="settings-panel-body">
+          <div className="settings-field">
+            <div className="settings-field-header">
+              <label className="settings-label" htmlFor="threshold-range">Minimum Viral Score</label>
+              <span className="settings-value-badge">{Math.round(local.threshold * 100)}%</span>
+            </div>
+            <p className="settings-hint">Higher scores pick fewer, stronger moments.</p>
+            <input
+              id="threshold-range"
+              type="range"
+              min={10}
+              max={90}
+              step={5}
+              value={Math.round(local.threshold * 100)}
+              onChange={e => setLocal(s => ({ ...s, threshold: Number(e.target.value) / 100 }))}
+              className="range-input"
+            />
+            <div className="range-labels"><span>More clips</span><span>Selective</span></div>
+          </div>
+
+          <div className="settings-field">
+            <div className="settings-field-header">
+              <label className="settings-label" htmlFor="min-dur-input">Min Clip Duration</label>
+              <span className="settings-value-badge">{local.minDuration}s</span>
+            </div>
+            <Stepper
+              id="min-dur-input"
+              label="minimum duration"
+              value={local.minDuration}
+              min={3}
+              max={60}
+              onChange={v => setLocal(s => ({ ...s, minDuration: v }))}
+            />
+          </div>
+
+          <div className="settings-field">
+            <div className="settings-field-header">
+              <label className="settings-label" htmlFor="max-dur-input">Max Clip Duration</label>
+              <span className="settings-value-badge">{local.maxDuration}s</span>
+            </div>
+            <Stepper
+              id="max-dur-input"
+              label="maximum duration"
+              value={local.maxDuration}
+              min={10}
+              max={300}
+              step={5}
+              onChange={v => setLocal(s => ({ ...s, maxDuration: v }))}
+            />
+          </div>
+
+          <div className="settings-field">
+            <div className="settings-field-header">
+              <label className="settings-label" htmlFor="max-shorts-input">Max Clips</label>
+              <span className="settings-value-badge">{local.maxShorts}</span>
+            </div>
+            <Stepper
+              id="max-shorts-input"
+              label="maximum clips"
+              value={local.maxShorts}
+              min={1}
+              max={20}
+              onChange={v => setLocal(s => ({ ...s, maxShorts: v }))}
+            />
+          </div>
+        </div>
+
+        <div className="settings-panel-footer">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            autoFocus
+            onClick={() => {
+              setAnalysisSettings(local)
+              onApply(local)
+              onClose()
+            }}
+          >
+            Apply & Find Clips
+          </button>
+        </div>
+      </div>
+    </dialog>
   )
 }
 
-// ── Model Selection ─────────────────────────────────────────────────────────
 const MODELS = [
-  { value: 'tiny', label: 'Tiny (fastest)' },
-  { value: 'base', label: 'Base (recommended)' },
-  { value: 'small', label: 'Small (better accuracy)' },
-  { value: 'medium', label: 'Medium (high accuracy)' },
-  { value: 'large-v3', label: 'Large-v3 (best accuracy)' },
+  { value: 'tiny', label: 'Tiny (Fastest)' },
+  { value: 'base', label: 'Base (Balanced)' },
+  { value: 'small', label: 'Small (Accurate)' },
+  { value: 'medium', label: 'Medium (High)' },
+  { value: 'large-v3', label: 'Large-v3 (Best)' },
+]
+
+const TABS = [
+  { id: 'captions', label: 'Captions', icon: BarChart3 },
+  { id: 'shorts', label: 'Clips', icon: Scissors },
+  { id: 'export', label: 'Export', icon: Download },
 ]
 
 // ── EditorPage ───────────────────────────────────────────────────────────────
 export default function EditorPage() {
-  const navigate = useNavigate()
   const videoRef = useRef(null)
-  const [modelSize, setModelSize] = useState('base')
-  const [showSettings, setShowSettings] = useState(false)
-  const [timelineHeight, setTimelineHeight] = useState(400) // Increased vertical height
-  const [activeTab, setActiveTab] = useState('captions')
+  const autoStartedJobRef = useRef(null)
   const isResizing = useRef(false)
+  const playUntilRef = useRef(null)
+
+  const [showSettings, setShowSettings] = useState(false)
+  const [timelineHeight, setTimelineHeight] = useState(210)
+  const [activeTab, setActiveTab] = useState('captions')
+  const [backendOnline, setBackendOnline] = useState(true)
+  const [checkingBackend, setCheckingBackend] = useState(false)
 
   const {
-    jobId, status, filename, duration, segments, cuts,
-    videoUrl, setCurrentTime, setSegments, setCuts,
+    jobId, status, filename, segments, cuts,
+    videoUrl, modelSize, setModelSize, setCurrentTime, setSegments, setCuts,
     setStatus, setProgress, addToast, rebuildCutsFromMarked,
-    analysisSettings, appendSegment
+    analysisSettings, appendSegment, reset,
   } = useEditorStore(useShallow(state => ({
     jobId: state.jobId,
     status: state.status,
     filename: state.filename,
-    duration: state.duration,
     segments: state.segments,
     cuts: state.cuts,
     videoUrl: state.videoUrl,
+    modelSize: state.modelSize,
+    setModelSize: state.setModelSize,
     setCurrentTime: state.setCurrentTime,
     setSegments: state.setSegments,
     setCuts: state.setCuts,
@@ -217,21 +282,47 @@ export default function EditorPage() {
     addToast: state.addToast,
     rebuildCutsFromMarked: state.rebuildCutsFromMarked,
     analysisSettings: state.analysisSettings,
-    appendSegment: state.appendSegment
+    appendSegment: state.appendSegment,
+    reset: state.reset,
   })))
 
   const hasJob = !!jobId
   const hasSegments = segments.length > 0
   const hasCuts = cuts.length > 0
+  const isBusy = ['uploading', 'transcribing', 'correcting', 'analyzing', 'exporting'].includes(status)
 
-  // Track video time and auto-pause for cuts
-  const playUntilRef = useRef(null)
-  
+  // Poll backend health so users see clear engine status instead of silent failures
+  const verifyBackend = useCallback(async () => {
+    setCheckingBackend(true)
+    const ok = await checkHealth()
+    setBackendOnline(ok)
+    setCheckingBackend(false)
+    return ok
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    let timer = null
+
+    const loop = async () => {
+      const ok = await checkHealth()
+      if (!active) return
+      setBackendOnline(ok)
+      timer = setTimeout(loop, ok ? 15000 : 2500)
+    }
+
+    loop()
+    return () => {
+      active = false
+      if (timer) clearTimeout(timer)
+    }
+  }, [])
+
+  // Auto-pause video at end of previewed cut
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
     const onTime = () => {
-      // Auto-pause for cuts
       if (playUntilRef.current !== null && video.currentTime >= playUntilRef.current) {
         video.pause()
         playUntilRef.current = null
@@ -239,39 +330,34 @@ export default function EditorPage() {
     }
     video.addEventListener('timeupdate', onTime)
     return () => video.removeEventListener('timeupdate', onTime)
-  }, [])
+  }, [videoUrl])
 
-  // Spacebar → play / pause
+  // Spacebar toggles play/pause when not typing
   useEffect(() => {
     const onKey = (e) => {
-      // Don't intercept when user is typing in an input/textarea
       const tag = e.target?.tagName?.toLowerCase()
       if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return
-      if (e.code === 'Space') {
+      if (e.code === 'Space' && videoRef.current) {
         e.preventDefault()
-        const video = videoRef.current
-        if (!video) return
-        video.paused ? video.play() : video.pause()
+        videoRef.current.paused ? videoRef.current.play() : videoRef.current.pause()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-
   // ── Pipeline steps ───────────────────────────────────────────────────────
   const runTranscription = useCallback(async () => {
-    if (!jobId) return
+    if (!jobId) return false
     setStatus('transcribing')
     setProgress('transcription', 5, 'Starting transcription…')
+    setActiveTab('captions')
 
     const es = openEventStream(jobId, (ev) => {
       if (ev.step === 'transcription') {
-        // progress === -1 means "message only, keep current %"
         if (ev.progress >= 0) {
           setProgress('transcription', ev.progress, ev.message)
         } else if (ev.message) {
-          // update message without resetting the bar
           useEditorStore.setState(s => ({
             progress: { ...s.progress, message: ev.message }
           }))
@@ -280,7 +366,7 @@ export default function EditorPage() {
         appendSegment(ev.segment)
       }
     }, () => {
-      setProgress('transcription', -1, 'Connection lost — reconnecting…')
+      setProgress('transcription', -1, 'Reconnecting to AI engine…')
     })
 
     try {
@@ -293,26 +379,29 @@ export default function EditorPage() {
       const seg = await getSegments(jobId)
       setSegments(seg.segments || [])
       setStatus('transcribed')
-      addToast('success', `Transcription complete — ${seg.segments?.length} segments`)
+      addToast('success', `Captions ready — ${seg.segments?.length || 0} lines`)
+      return true
     } catch (err) {
       addToast('error', `Transcription failed: ${err.message}`)
       setStatus('error')
+      return false
     } finally {
       es.close()
     }
-  }, [jobId, modelSize, setStatus, setProgress, addToast, setSegments])
+  }, [jobId, modelSize, setStatus, setProgress, addToast, setSegments, appendSegment])
 
-  // Auto-start transcription on load if status is 'uploaded'
+  // Auto-start transcription once per uploaded job
   useEffect(() => {
-    if (status === 'uploaded' && !hasSegments) {
+    if (jobId && status === 'uploaded' && !hasSegments && autoStartedJobRef.current !== jobId) {
+      autoStartedJobRef.current = jobId
       runTranscription()
     }
-  }, [status, hasSegments, runTranscription])
+  }, [jobId, status, hasSegments, runTranscription])
 
   const runCorrection = useCallback(async () => {
-    if (!jobId || !hasSegments) return
+    if (!jobId || !useEditorStore.getState().segments.length) return false
     setStatus('correcting')
-    setProgress('correction', 5, 'Starting correction…')
+    setProgress('correction', 10, 'Cleaning captions…')
 
     const es = openEventStream(jobId, (ev) => {
       if (ev.step === 'correction') setProgress('correction', ev.progress, ev.message)
@@ -328,19 +417,21 @@ export default function EditorPage() {
       const seg = await getSegments(jobId)
       setSegments(seg.segments || [])
       setStatus('corrected')
-      addToast('success', `${job.corrections_made || 0} caption corrections applied`)
+      addToast('success', `${job.corrections_made || 0} caption cleanup edits applied`)
+      return true
     } catch (err) {
-      addToast('error', `Correction failed: ${err.message}`)
+      addToast('error', `Caption cleanup failed: ${err.message}`)
       setStatus('error')
+      return false
     } finally {
       es.close()
     }
-  }, [jobId, hasSegments, setStatus, setProgress, addToast, setSegments])
+  }, [jobId, setStatus, setProgress, addToast, setSegments])
 
   const runAnalysis = useCallback(async (settings = analysisSettings) => {
-    if (!jobId || !hasSegments) return
+    if (!jobId || !useEditorStore.getState().segments.length) return false
     setStatus('analyzing')
-    setProgress('analysis', 5, 'Scoring segments…')
+    setProgress('analysis', 10, 'Scoring impactful moments…')
 
     const es = openEventStream(jobId, (ev) => {
       if (ev.step === 'analysis') setProgress('analysis', ev.progress, ev.message)
@@ -362,30 +453,42 @@ export default function EditorPage() {
       setSegments(seg.segments || [])
       setCuts(job.cuts || [])
       setStatus('analyzed')
-      addToast('success', `Analysis complete — ${job.cuts?.length || 0} shorts suggested`)
+      setActiveTab('shorts')
+      addToast('success', `Found ${job.cuts?.length || 0} short clip(s)`)
+      return true
     } catch (err) {
-      addToast('error', `Analysis failed: ${err.message}`)
+      addToast('error', `Clip analysis failed: ${err.message}`)
       setStatus('error')
+      return false
     } finally {
       es.close()
     }
-  }, [jobId, hasSegments, analysisSettings, setStatus, setProgress, addToast, setSegments, setCuts])
+  }, [jobId, analysisSettings, setStatus, setProgress, addToast, setSegments, setCuts])
 
-  // Run all steps in sequence
-  const runAll = useCallback(async () => {
-    await runTranscription()
-    await runCorrection()
+  // Single guided action: clean captions (if not yet cleaned) + find viral clips
+  const runSmartFindClips = useCallback(async () => {
+    if (!jobId || isBusy) return
+    if (!useEditorStore.getState().segments.length) {
+      const ok = await runTranscription()
+      if (!ok) return
+    }
+    if (useEditorStore.getState().status === 'transcribed') {
+      await runCorrection()
+    }
     await runAnalysis()
-  }, [runTranscription, runCorrection, runAnalysis])
+  }, [jobId, isBusy, runTranscription, runCorrection, runAnalysis])
 
-  // Sync marked segments → cuts
   const handleSyncCuts = useCallback(async () => {
     rebuildCutsFromMarked()
-    if (jobId && cuts.length > 0) {
-      try { await updateCuts(jobId, cuts) } catch (_) {}
+    const nextCuts = useEditorStore.getState().cuts
+    if (jobId) {
+      try { await updateCuts(jobId, nextCuts) } catch (_) {}
     }
-    addToast('info', 'Cuts synced from marked segments')
-  }, [rebuildCutsFromMarked, jobId, cuts, addToast])
+    if (nextCuts.length > 0) {
+      setActiveTab('shorts')
+    }
+    addToast('info', `Synced ${nextCuts.length} clip(s) from checked captions`)
+  }, [rebuildCutsFromMarked, jobId, addToast])
 
   const handleSeek = useCallback((time, endTime = null) => {
     if (videoRef.current) {
@@ -400,8 +503,15 @@ export default function EditorPage() {
     setCurrentTime(time)
   }, [setCurrentTime])
 
-  // Timeline resizer logic
-  const handleMouseDown = useCallback((e) => {
+  const handleNewVideo = useCallback(() => {
+    if (isBusy) return
+    autoStartedJobRef.current = null
+    setActiveTab('captions')
+    reset()
+  }, [isBusy, reset])
+
+  // Timeline drag resize
+  const handleMouseDown = useCallback(() => {
     isResizing.current = true
     document.body.style.cursor = 'ns-resize'
   }, [])
@@ -410,11 +520,11 @@ export default function EditorPage() {
     const handleMouseMove = (e) => {
       if (!isResizing.current) return
       const newHeight = window.innerHeight - e.clientY
-      setTimelineHeight(Math.max(100, Math.min(newHeight, window.innerHeight * 0.8)))
+      setTimelineHeight(Math.max(140, Math.min(newHeight, window.innerHeight * 0.58)))
     }
     const handleMouseUp = () => {
       isResizing.current = false
-      document.body.style.cursor = 'default'
+      document.body.style.cursor = ''
     }
     window.addEventListener('mousemove', handleMouseMove)
     window.addEventListener('mouseup', handleMouseUp)
@@ -424,96 +534,242 @@ export default function EditorPage() {
     }
   }, [])
 
-  const statusSteps = [
-    { key: 'transcribed', label: 'Captions', done: ['transcribed','correcting','corrected','analyzing','analyzed','exporting','exported'].includes(status) },
-    { key: 'corrected', label: 'Corrected', done: ['corrected','analyzing','analyzed','exporting','exported'].includes(status) },
-    { key: 'analyzed', label: 'Analysed', done: ['analyzed','exporting','exported'].includes(status) },
-    { key: 'exported', label: 'Exported', done: status === 'exported' },
+  // Keyboard arrow navigation for workspace tabs
+  const handleTabKeyDown = (e, idx) => {
+    let nextIdx = null
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % TABS.length
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + TABS.length) % TABS.length
+    else if (e.key === 'Home') nextIdx = 0
+    else if (e.key === 'End') nextIdx = TABS.length - 1
+
+    if (nextIdx !== null) {
+      e.preventDefault()
+      const nextTab = TABS[nextIdx]
+      setActiveTab(nextTab.id)
+      document.getElementById(`tab-${nextTab.id}`)?.focus()
+    }
+  }
+
+  const workflowSteps = [
+    {
+      num: 1,
+      label: 'Import',
+      done: hasJob,
+      active: !hasJob,
+      onClick: null,
+    },
+    {
+      num: 2,
+      label: 'Captions',
+      done: hasSegments,
+      active: hasJob && activeTab === 'captions',
+      onClick: hasJob ? () => setActiveTab('captions') : null,
+    },
+    {
+      num: 3,
+      label: 'Clips',
+      done: hasCuts,
+      active: hasJob && activeTab === 'shorts',
+      onClick: hasJob ? () => setActiveTab('shorts') : null,
+    },
+    {
+      num: 4,
+      label: 'Export',
+      done: status === 'exported',
+      active: hasJob && activeTab === 'export',
+      onClick: hasJob ? () => setActiveTab('export') : null,
+    },
   ]
+
+  // Single obvious Primary CTA beneath the video player
+  const renderPrimaryVideoAction = () => {
+    if (isBusy) {
+      return (
+        <div className="bar-busy-pill" role="status">
+          <div className="spinner" aria-hidden="true" />
+          <span>Working…</span>
+        </div>
+      )
+    }
+    if (!hasSegments) {
+      return (
+        <button type="button" className="btn btn-primary" onClick={runTranscription}>
+          <Sparkles size={15} aria-hidden="true" />
+          Generate Captions
+        </button>
+      )
+    }
+    if (!hasCuts) {
+      return (
+        <button type="button" className="btn btn-primary" onClick={runSmartFindClips}>
+          <Scissors size={15} aria-hidden="true" />
+          Find Best Clips
+          <ArrowRight size={15} aria-hidden="true" />
+        </button>
+      )
+    }
+    if (activeTab !== 'export') {
+      return (
+        <button type="button" className="btn btn-success" onClick={() => setActiveTab('export')}>
+          <Download size={15} aria-hidden="true" />
+          Export {cuts.length} Clip{cuts.length !== 1 ? 's' : ''}
+          <ArrowRight size={15} aria-hidden="true" />
+        </button>
+      )
+    }
+    return null
+  }
 
   return (
     <div className="editor-page">
       {/* Topbar */}
       <header className="editor-topbar">
         <div className="topbar-left">
-          <button className="btn btn-ghost btn-sm" onClick={() => navigate('/')}>
-            <ArrowLeft size={14} /> Home
-          </button>
           <div className="topbar-logo">
-            <img src="/logo.png" alt="ShapCut" className="topbar-logo-img" />
+            <img src="./logo.png" alt="ShapCut" className="topbar-logo-img" />
             <span>ShapCut</span>
           </div>
-          {filename && <span className="topbar-filename">{filename}</span>}
-        </div>
-
-        {/* Pipeline step indicators */}
-        {hasJob && (
-          <div className="pipeline-steps">
-            {statusSteps.map((s, i) => (
-              <div key={s.key} className={`pipeline-step ${s.done ? 'done' : ''}`}>
-                <span className="ps-dot" />
-                <span className="ps-label">{s.label}</span>
-                {i < statusSteps.length - 1 && <span className="ps-sep">→</span>}
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="topbar-right" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <button 
-            className="btn btn-ghost btn-sm" 
-            onClick={() => window.dispatchEvent(new Event('trigger-app-tour'))}
-            title="App Tour"
-          >
-            App Tour
-          </button>
-          
-          {hasJob && hasSegments && (
+          {hasJob && (
             <>
+              <span className="topbar-divider" aria-hidden="true" />
+              <span className="topbar-filename" title={filename}>{filename}</span>
               <button
+                type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={runAll}
-                disabled={status === 'transcribing'}
-                title="Re-run the entire pipeline from scratch"
+                onClick={handleNewVideo}
+                disabled={isBusy}
+                title="Open a different video"
               >
-                <RefreshCw size={13} /> Re-run All
-              </button>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={runCorrection}
-                disabled={status === 'correcting'}
-              >
-                <CheckCheck size={14} /> AI Correct
-              </button>
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() => runAnalysis()}
-                disabled={status === 'analyzing'}
-              >
-                <Scissors size={14} /> Analyze Shorts
+                <FolderPlus size={13} aria-hidden="true" />
+                New Video
               </button>
             </>
           )}
         </div>
 
+        {/* Always-clear 4-Step Progress Bar */}
+        <nav className="workflow-stepper" aria-label="Editing steps">
+          {workflowSteps.map((s, i) => {
+            const Tag = s.onClick ? 'button' : 'div'
+            return (
+              <div key={s.label} className="wf-item">
+                <Tag
+                  type={s.onClick ? 'button' : undefined}
+                  onClick={s.onClick || undefined}
+                  className={`wf-pill ${s.active ? 'active' : ''} ${s.done ? 'done' : ''} ${s.onClick ? 'clickable' : ''}`}
+                >
+                  <span className="wf-num" aria-hidden="true">
+                    {s.done && !s.active ? <Check size={11} strokeWidth={3} /> : s.num}
+                  </span>
+                  <span>{s.label}</span>
+                </Tag>
+                {i < workflowSteps.length - 1 && <span className="wf-sep" aria-hidden="true" />}
+              </div>
+            )
+          })}
+        </nav>
+
+        <div className="topbar-right">
+          <button
+            type="button"
+            className={`engine-status-pill ${backendOnline ? 'online' : 'offline'}`}
+            onClick={verifyBackend}
+            title={backendOnline ? 'Local AI engine is running' : 'Click to retry connection'}
+          >
+            <span className="engine-dot" aria-hidden="true" />
+            <span>{checkingBackend ? 'Checking…' : backendOnline ? 'AI Ready' : 'AI Offline'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => window.dispatchEvent(new Event('trigger-app-tour'))}
+            aria-label="Open quick walkthrough"
+          >
+            <HelpCircle size={14} aria-hidden="true" />
+            Guide
+          </button>
+        </div>
       </header>
 
-      {/* Main workspace */}
+      {/* Main Content */}
       <main className="editor-main">
         {!hasJob ? (
-          /* Upload state */
-          <div className="upload-state">
-            <div className="upload-header">
-              <img src="/logo.png" alt="ShapCut" className="upload-logo-icon" />
-              <h2>ShapCut Editor</h2>
-              <p>Open a long-form video to get started. ShapCut will extract captions, find the best moments, and create your short clips.</p>
+          <section className="import-stage animate-fade-in" aria-labelledby="import-heading">
+            <div className="import-left">
+              <VideoUploader />
             </div>
-            <VideoUploader onUploadComplete={() => {}} />
-          </div>
+
+            <div className="import-right">
+              <div className="import-hero">
+                <h1 id="import-heading">Create short clips from any video</h1>
+                <p>100% local processing on your PC — your footage never leaves your device.</p>
+              </div>
+
+              {!backendOnline && (
+                <div className="import-backend-alert" role="status">
+                  <AlertCircle size={15} aria-hidden="true" />
+                  <span>Local AI engine is starting or offline (port 8000).</span>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={verifyBackend}>
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              <div className="import-guide-card">
+                <div className="import-card-title">How it works</div>
+                <ol className="import-steps-list">
+                  <li>
+                    <span className="iss-num">1</span>
+                    <div className="iss-copy">
+                      <strong>Add a video</strong>
+                      <span>Drop an MP4, MOV, MKV, AVI, or WebM file</span>
+                    </div>
+                  </li>
+                  <li>
+                    <span className="iss-num">2</span>
+                    <div className="iss-copy">
+                      <strong>Review captions</strong>
+                      <span>Whisper transcribes speech locally</span>
+                    </div>
+                  </li>
+                  <li>
+                    <span className="iss-num">3</span>
+                    <div className="iss-copy">
+                      <strong>Pick best clips</strong>
+                      <span>AI scores highlights; trim on the timeline</span>
+                    </div>
+                  </li>
+                  <li>
+                    <span className="iss-num">4</span>
+                    <div className="iss-copy">
+                      <strong>Export shorts</strong>
+                      <span>Save 16:9 or 9:16 vertical clips</span>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+
+              <div className="import-config-card">
+                <div className="import-config-row">
+                  <div className="import-config-copy">
+                    <span className="import-config-label">Caption accuracy</span>
+                    <span className="import-config-hint">Tiny is fastest; Large-v3 is best for noisy audio</span>
+                  </div>
+                  <Dropdown
+                    value={modelSize}
+                    onChange={setModelSize}
+                    options={MODELS}
+                    className="import-model-dropdown"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
         ) : (
-          <div className="editor-main animate-fade-in">
+          <div className="workspace-shell animate-fade-in">
             <div className="workspace-top">
-              {/* LEFT: Video & Settings Area */}
+              {/* LEFT: Video Preview + Clean Step Action Bar */}
               <div className="video-area">
                 <div className="video-wrap">
                   {videoUrl ? (
@@ -527,175 +783,280 @@ export default function EditorPage() {
                     />
                   ) : (
                     <div className="video-placeholder">
-                      <Film size={40} />
-                      <p>Video preview</p>
+                      <Film size={36} aria-hidden="true" />
+                      <p>Video preview unavailable</p>
                     </div>
                   )}
                 </div>
 
-                {/* Settings Bar — compact horizontal strip below video */}
-                <div className="config-stepper">
-                  {/* Source */}
-                  <div className="config-row">
-                    <div className="config-row-left">
-                      <span className="step-label">Source</span>
-                    </div>
-                    <div className="config-row-right">
-                      <div className="config-display">
-                        <Film size={12}/> <span>{filename}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Language */}
-                  <div className="config-row">
-                    <div className="config-row-left">
-                      <span className="step-label">Language</span>
-                    </div>
-                    <div className="config-row-right">
+                <div className="video-action-bar">
+                  <div className="bar-controls-left">
+                    <div className="bar-control">
+                      <span className="bar-label">Model</span>
                       <Dropdown
-                        className="config-dropdown"
-                        value={'Auto'}
-                        onChange={() => {}}
-                        options={[{value: 'Auto', label: 'Auto-Detect'}]}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Model */}
-                  <div className="config-row">
-                    <div className="config-row-left">
-                      <span className="step-label">Model</span>
-                    </div>
-                    <div className="config-row-right">
-                      <Dropdown
-                        className="config-dropdown"
                         value={modelSize}
                         onChange={setModelSize}
                         options={MODELS}
+                        className="bar-dropdown"
                       />
                     </div>
-                  </div>
 
-                  {/* Options */}
-                  <div className="config-row">
-                    <div className="config-row-right config-buttons">
-                      <button className="btn btn-ghost btn-sm" onClick={() => setShowSettings(true)}>
-                        <Sliders size={13} /> Settings
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Generate & Pipeline Controls — pushed to the far right */}
-                  <div style={{ display: 'flex', gap: '8px', marginLeft: 'auto', alignItems: 'center' }}>
-                    {!hasSegments && (
+                    {hasSegments && (
                       <button
-                        className="btn btn-primary btn-generate"
-                        onClick={runAll}
-                        disabled={status === 'transcribing'}
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={runTranscription}
+                        disabled={isBusy}
+                        title="Re-run speech transcription with selected model"
                       >
-                        <Wand2 size={15} /> Generate All
+                        <RefreshCw size={13} aria-hidden="true" />
+                        Re-transcribe
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setShowSettings(true)}
+                      disabled={isBusy}
+                    >
+                      <Sliders size={13} aria-hidden="true" />
+                      Clip Rules
+                    </button>
+                  </div>
+
+                  <div className="bar-controls-right">
+                    {renderPrimaryVideoAction()}
                   </div>
                 </div>
               </div>
 
-              {/* RIGHT: AI Cuts & Transcript Area */}
-              <div className="cuts-area">
+              {/* RIGHT: Step-Focused Panel */}
+              <aside className="cuts-area" aria-label="Editing controls">
                 <div className="panel-header">
-                  <div className="panel-title" style={{ flex: 1 }}>
-                    <div className="right-tabs">
-                      <button 
-                        className={`right-tab ${activeTab === 'captions' ? 'active' : ''}`}
-                        onClick={() => setActiveTab('captions')}
-                      >
-                        <BarChart3 size={14} /> Subtitles
-                      </button>
-                      <button 
-                        className={`right-tab ${activeTab === 'shorts' ? 'active' : ''}`}
-                        onClick={() => setActiveTab('shorts')}
-                      >
-                        <Scissors size={14} /> Shorts
-                        {hasCuts && <span className="cuts-badge">{cuts.length}</span>}
-                      </button>
-                      <button 
-                        className={`right-tab ${activeTab === 'export' ? 'active' : ''}`}
-                        onClick={() => setActiveTab('export')}
-                      >
-                        <Download size={14} /> Export
-                      </button>
-                    </div>
+                  <div className="right-tabs" role="tablist" aria-label="Workspace sections">
+                    {TABS.map((tab, idx) => {
+                      const Icon = tab.icon
+                      const isSelected = activeTab === tab.id
+                      return (
+                        <button
+                          key={tab.id}
+                          id={`tab-${tab.id}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          tabIndex={isSelected ? 0 : -1}
+                          className="right-tab"
+                          onClick={() => setActiveTab(tab.id)}
+                          onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                        >
+                          <Icon size={14} aria-hidden="true" />
+                          <span>{tab.label}</span>
+                          {tab.id === 'shorts' && hasCuts && (
+                            <span className="cuts-badge">{cuts.length}</span>
+                          )}
+                        </button>
+                      )
+                    })}
                   </div>
-                  {hasSegments && activeTab === 'shorts' && (
-                    <div className="panel-controls">
-                      <button
-                        className="btn btn-ghost btn-sm"
-                        onClick={handleSyncCuts}
-                        title="Sync cuts from marked segments"
-                      >
-                        <Plus size={13} /> Sync Marks
-                      </button>
+                </div>
+
+                <div
+                  className="cuts-list-wrap"
+                  role="tabpanel"
+                  aria-labelledby={`tab-${activeTab}`}
+                >
+                  {activeTab === 'captions' && (
+                    <div className="tab-pane">
+                      {!hasSegments ? (
+                        status === 'transcribing' ? (
+                          <div className="empty-state">
+                            <div className="spinner" style={{ width: 28, height: 28 }} aria-hidden="true" />
+                            <h3>Transcribing audio…</h3>
+                            <p>Live captions will appear here as they are detected.</p>
+                          </div>
+                        ) : (
+                          <div className="empty-state">
+                            <BarChart3 size={32} className="empty-state-icon" aria-hidden="true" />
+                            <h3>No captions yet</h3>
+                            <p>Generate captions from your video speech to get started.</p>
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={runTranscription}
+                              disabled={isBusy}
+                            >
+                              <Sparkles size={15} aria-hidden="true" />
+                              Generate Captions
+                            </button>
+                          </div>
+                        )
+                      ) : (
+                        <>
+                          <div className="step-guidance-banner">
+                            <div className="sg-text">
+                              <strong>{hasCuts ? 'Captions ready' : 'Next step: Find best clips'}</strong>
+                              <span>
+                                {hasCuts
+                                  ? 'Edit text or check lines below, then sync to update clips.'
+                                  : 'Review or edit lines below, then let AI pick highlights.'}
+                              </span>
+                            </div>
+                            <div className="sg-actions">
+                              {!hasCuts ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={runSmartFindClips}
+                                  disabled={isBusy}
+                                >
+                                  <Scissors size={13} aria-hidden="true" />
+                                  Find Clips
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={handleSyncCuts}
+                                  disabled={isBusy}
+                                  title="Rebuild clips from checked caption lines"
+                                >
+                                  <Plus size={13} aria-hidden="true" />
+                                  Sync Checked
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={runCorrection}
+                                disabled={isBusy}
+                                title="Fix grammar and punctuation in captions"
+                              >
+                                <CheckCheck size={13} aria-hidden="true" />
+                                Clean
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="tab-scroll-body">
+                            <TranscriptEditor videoRef={videoRef} />
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
-                </div>
-                
-                <div className="cuts-list-wrap">
-                  {!hasSegments ? (
-                    status === 'transcribing' ? (
-                      <div className="empty-state">
-                        <RefreshCw size={32} className="empty-state-icon spin" />
-                        <p>Transcribing audio... this may take a moment.</p>
-                      </div>
-                    ) : (
-                      <div className="empty-state">
-                        <BarChart3 size={32} className="empty-state-icon" />
-                        <p>Click Generate to extract subtitles and AI shorts.</p>
-                      </div>
-                    )
-                  ) : (
-                    <div className="right-panel-tabs-content">
-                      {activeTab === 'captions' ? (
-                        <div className="transcript-section">
-                          <TranscriptEditor videoRef={videoRef} />
+
+                  {activeTab === 'shorts' && (
+                    <div className="tab-pane">
+                      {!hasSegments ? (
+                        <div className="empty-state">
+                          <Scissors size={32} className="empty-state-icon" aria-hidden="true" />
+                          <h3>Captions needed first</h3>
+                          <p>Step 2 generates captions before ShapCut picks the best clips.</p>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={runSmartFindClips}
+                            disabled={isBusy}
+                          >
+                            <Sparkles size={15} aria-hidden="true" />
+                            Generate Captions &amp; Find Clips
+                          </button>
                         </div>
-                      ) : activeTab === 'shorts' ? (
-                        <div className="shorts-section">
-                          {cuts.length === 0 ? (
-                            status === 'analyzing' ? (
-                              <div className="empty-state">
-                                <RefreshCw size={32} className="empty-state-icon spin" />
-                                <p>Analyzing transcription for viral hooks...</p>
-                              </div>
-                            ) : (
-                              <div className="empty-state">
-                                <p>No shorts generated yet. Click "Analyze Shorts" to extract cuts.</p>
-                              </div>
-                            )
-                          ) : (
-                            cuts.map((cut, i) => (
+                      ) : !hasCuts ? (
+                        status === 'analyzing' || status === 'correcting' ? (
+                          <div className="empty-state">
+                            <div className="spinner" style={{ width: 28, height: 28 }} aria-hidden="true" />
+                            <h3>Finding best moments…</h3>
+                            <p>Scoring speech pace, hooks, and content density.</p>
+                          </div>
+                        ) : (
+                          <div className="empty-state">
+                            <Scissors size={32} className="empty-state-icon" aria-hidden="true" />
+                            <h3>Ready to find clips</h3>
+                            <p>Let AI pick the top moments automatically, or adjust Clip Rules.</p>
+                            <div className="empty-actions">
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={runSmartFindClips}
+                                disabled={isBusy}
+                              >
+                                <Scissors size={15} aria-hidden="true" />
+                                Find Best Clips
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => setShowSettings(true)}
+                              >
+                                <Sliders size={13} aria-hidden="true" />
+                                Clip Rules
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      ) : (
+                        <>
+                          <div className="step-guidance-banner">
+                            <div className="sg-text">
+                              <strong>{cuts.length} clip{cuts.length !== 1 ? 's' : ''} selected</strong>
+                              <span>Preview or trim times below, then export.</span>
+                            </div>
+                            <div className="sg-actions">
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => runAnalysis()}
+                                disabled={isBusy}
+                                title="Re-run clip detection"
+                              >
+                                <RefreshCw size={13} aria-hidden="true" />
+                                Re-pick
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-success btn-sm"
+                                onClick={() => setActiveTab('export')}
+                              >
+                                Export
+                                <ArrowRight size={13} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="tab-scroll-body shorts-list">
+                            {cuts.map((cut, i) => (
                               <SegmentCard
                                 key={i}
                                 cut={cut}
                                 index={i}
                                 onSeek={handleSeek}
                               />
-                            ))
-                          )}
-                        </div>
-                      ) : (
-                        <div className="export-section">
-                          <ExportPanel />
-                        </div>
+                            ))}
+                          </div>
+                        </>
                       )}
                     </div>
                   )}
+
+                  {activeTab === 'export' && (
+                    <div className="tab-pane tab-scroll-body export-pane-pad">
+                      <ExportPanel />
+                    </div>
+                  )}
                 </div>
-              </div>
+              </aside>
             </div>
 
-            {/* BOTTOM: Timeline */}
-            <div className="timeline-resizer" onMouseDown={handleMouseDown} />
+            {/* BOTTOM: Resizable Timeline */}
+            <div
+              className="timeline-resizer"
+              onMouseDown={handleMouseDown}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize timeline"
+            />
             <div className="workspace-bottom" style={{ height: timelineHeight }}>
               <Timeline videoRef={videoRef} />
             </div>
@@ -703,15 +1064,13 @@ export default function EditorPage() {
         )}
       </main>
 
-      {/* Modals & overlays */}
       <ProgressModal />
       <ToastContainer />
-      {showSettings && (
-        <AnalysisSettingsModal
-          onClose={() => setShowSettings(false)}
-          onApply={(s) => runAnalysis(s)}
-        />
-      )}
+      <AnalysisSettingsDialog
+        open={showSettings}
+        onClose={() => setShowSettings(false)}
+        onApply={(s) => runAnalysis(s)}
+      />
     </div>
   )
 }

@@ -1,21 +1,16 @@
 /**
- * VideoUploader — Drag-and-drop video file upload component.
- * Supports drag-over highlight, file-type validation, and progress feedback.
+ * VideoUploader — Minimalist desktop drag-and-drop video loader.
  */
 import { useState, useRef, useCallback } from 'react'
-import { Upload, Film, AlertCircle, Zap } from 'lucide-react'
+import { Upload, Film, AlertCircle, FolderOpen, ChevronRight } from 'lucide-react'
 import useEditorStore from '../store/editorStore'
-import { uploadVideo, uploadVideoFromPath } from '../api/client'
+import { uploadVideo, uploadVideoFromPath, resolveApiUrl } from '../api/client'
 import './VideoUploader.css'
 
-const ACCEPTED = ['video/mp4', 'video/quicktime', 'video/x-msvideo',
-  'video/x-matroska', 'video/webm', 'video/x-m4v', 'video/x-flv']
-
-function formatSize(bytes) {
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
-}
+const ACCEPTED = [
+  'video/mp4', 'video/quicktime', 'video/x-msvideo',
+  'video/x-matroska', 'video/webm', 'video/x-m4v', 'video/x-flv',
+]
 
 export default function VideoUploader({ onUploadComplete }) {
   const [dragging, setDragging] = useState(false)
@@ -30,54 +25,49 @@ export default function VideoUploader({ onUploadComplete }) {
     setError(null)
     if (!file) return
     if (!ACCEPTED.includes(file.type) && !file.name.match(/\.(mp4|mov|avi|mkv|webm|m4v|flv)$/i)) {
-      setError('Unsupported file format. Please use MP4, MOV, AVI, MKV, or WebM.')
+      setError('Unsupported format. Please select an MP4, MOV, AVI, MKV, or WebM video.')
       return
     }
 
     setUploading(true)
     setStatus('uploading')
     try {
-      let result;
-      const baseUrl = import.meta.env?.VITE_API_URL || 'http://localhost:8000'
-      
-      // Aggressively try to get the absolute path
-      let absolutePath = file._electronPath || file.path;
-      
+      let result
+      let absolutePath = file._electronPath || file.path
+
       try {
         if (!absolutePath && window.require) {
-          const electron = window.require('electron');
-          if (electron && electron.webUtils) {
-            absolutePath = electron.webUtils.getPathForFile(file);
+          const electron = window.require('electron')
+          if (electron?.webUtils) {
+            absolutePath = electron.webUtils.getPathForFile(file)
           }
         }
       } catch (e) {
-        console.error("Electron require failed:", e);
+        console.error('Electron path lookup failed:', e)
       }
 
       if (absolutePath) {
         result = await uploadVideoFromPath(absolutePath)
-        const fileUrl = 'file:///' + absolutePath.replace(/\\/g, '/');
+        const fileUrl = 'file:///' + absolutePath.replace(/\\/g, '/')
         setVideoUrl(fileUrl)
-        addToast('success', `"${file.name}" loaded instantly`)
+        addToast('success', `"${file.name}" ready`)
       } else {
-        // Fallback: standard HTTP upload (no Electron path available)
         const progress = setInterval(() => {
           setUploadPct(p => Math.min(p + 10, 85))
         }, 200)
         result = await uploadVideo(file)
         clearInterval(progress)
         setUploadPct(100)
-        // video_url from backend is already an absolute http:// URL
-        setVideoUrl(result.video_url)
-        addToast('success', `"${file.name}" uploaded successfully`)
+        setVideoUrl(resolveApiUrl(result.video_url))
+        addToast('success', `"${file.name}" loaded`)
       }
 
       setJob({ ...result, status: 'uploaded' })
       onUploadComplete?.(result.job_id, file.name)
     } catch (err) {
       setError(err.message)
-      setStatus('error')
-      addToast('error', `Upload failed: ${err.message}`)
+      setStatus('idle')
+      addToast('error', err.message)
     } finally {
       setUploading(false)
       setUploadPct(0)
@@ -86,41 +76,37 @@ export default function VideoUploader({ onUploadComplete }) {
 
   const handlePathSubmit = useCallback(async (e) => {
     e.preventDefault()
-    if (!pathInput.trim()) return
-    
+    const trimmed = pathInput.trim().replace(/^"(.*)"$/, '$1')
+    if (!trimmed) return
+
     setError(null)
     setUploading(true)
     setStatus('uploading')
     try {
-      const result = await uploadVideoFromPath(pathInput.trim())
-      const fileUrl = 'file:///' + pathInput.trim().replace(/\\/g, '/');
+      const result = await uploadVideoFromPath(trimmed)
+      const fileUrl = 'file:///' + trimmed.replace(/\\/g, '/')
       setVideoUrl(fileUrl)
-      
       setJob({ ...result, status: 'uploaded' })
-      addToast('success', `"${result.filename}" loaded instantly`)
+      addToast('success', `"${result.filename}" ready`)
       onUploadComplete?.(result.job_id, result.filename)
+      setPathInput('')
     } catch (err) {
       setError(err.message)
-      setStatus('error')
-      addToast('error', `Load failed: ${err.message}`)
+      setStatus('idle')
+      addToast('error', err.message)
     } finally {
       setUploading(false)
-      setPathInput('')
     }
   }, [pathInput, setJob, setVideoUrl, setStatus, addToast, onUploadComplete])
 
   const onDrop = useCallback((e) => {
     e.preventDefault()
     setDragging(false)
-    
-    // Use the native event to avoid React stripping the native `.path` property
-    const nativeFiles = e.nativeEvent?.dataTransfer?.files || e.dataTransfer.files;
-    const file = nativeFiles[0]
-    
+    const nativeFiles = e.nativeEvent?.dataTransfer?.files || e.dataTransfer.files
+    const file = nativeFiles?.[0]
     if (file && nativeFiles[0].path) {
-      file._electronPath = nativeFiles[0].path;
+      file._electronPath = nativeFiles[0].path
     }
-    
     handleFile(file)
   }, [handleFile])
 
@@ -132,82 +118,102 @@ export default function VideoUploader({ onUploadComplete }) {
   const onDragLeave = useCallback(() => setDragging(false), [])
 
   const onInputChange = useCallback((e) => {
-    handleFile(e.target.files[0])
+    handleFile(e.target.files?.[0])
+    e.target.value = ''
   }, [handleFile])
 
   return (
-  <div className="uploader-wrapper">
-    <div
-      className={`uploader ${dragging ? 'dragging' : ''} ${uploading ? 'uploading' : ''}`}
-      onDrop={onDrop}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onClick={() => !uploading && inputRef.current?.click()}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => e.key === 'Enter' && inputRef.current?.click()}
-    >
-      <input
-        ref={inputRef}
-        type="file"
-        accept="video/*"
-        hidden
-        onChange={onInputChange}
-      />
+    <div className="uploader-wrapper">
+      <div
+        className={`uploader ${dragging ? 'dragging' : ''} ${uploading ? 'uploading' : ''}`}
+        onDrop={onDrop}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onClick={() => !uploading && inputRef.current?.click()}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          accept="video/*"
+          hidden
+          onChange={onInputChange}
+          aria-label="Choose a video file"
+        />
 
-      <div className="uploader-content">
-        {uploading ? (
-          <>
-            <div className="uploader-icon uploading">
-              <div className="spinner" style={{ width: 36, height: 36 }} />
-            </div>
-            <h3>Loading…</h3>
-            <p>Preparing your video project</p>
-            <div className="progress-bar uploader-progress">
-              <div className="progress-fill" style={{ width: `${uploadPct}%` }} />
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="uploader-icon">
-              {dragging ? <Film size={48} /> : <Upload size={48} />}
-            </div>
-            <h3>{dragging ? 'Drop your video here' : 'New project'}</h3>
-            <p>Drag & drop or click to open a file</p>
-            <div className="uploader-formats">
-              {['MP4', 'MOV', 'AVI', 'MKV', 'WebM'].map(f => (
-                <span key={f} className="format-tag">{f}</span>
-              ))}
-            </div>
-          </>
-        )}
+        <div className="uploader-content">
+          {uploading ? (
+            <>
+              <div className="uploader-icon" aria-hidden="true">
+                <div className="spinner" style={{ width: 28, height: 28 }} />
+              </div>
+              <h2>Opening video…</h2>
+              <p>Preparing your workspace</p>
+              <progress
+                className="native-progress uploader-progress"
+                max={100}
+                value={uploadPct > 0 ? uploadPct : undefined}
+                aria-label="Opening video"
+              />
+            </>
+          ) : (
+            <>
+              <div className="uploader-icon" aria-hidden="true">
+                {dragging ? <Film size={28} /> : <Upload size={28} />}
+              </div>
+              <h2>{dragging ? 'Drop video to begin' : 'Drop your video here'}</h2>
+              <p>Drag &amp; drop any long-form video or choose from your computer</p>
+
+              <button
+                type="button"
+                className="btn btn-primary uploader-browse-btn"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  inputRef.current?.click()
+                }}
+              >
+                <FolderOpen size={16} aria-hidden="true" />
+                Choose Video File
+              </button>
+
+              <div className="uploader-formats" aria-label="Supported video formats">
+                {['MP4', 'MOV', 'MKV', 'AVI', 'WebM'].map(f => (
+                  <span key={f} className="format-tag">{f}</span>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {error && (
-        <div className="uploader-error">
-          <AlertCircle size={14} />
+        <div className="uploader-error" role="alert">
+          <AlertCircle size={15} aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
+
+      {!uploading && (
+        <details className="path-disclosure">
+          <summary className="path-summary">
+            <ChevronRight size={14} className="path-chevron" aria-hidden="true" />
+            <span>Open from a local file path</span>
+          </summary>
+          <form className="path-form" onSubmit={handlePathSubmit}>
+            <label htmlFor="video-path-input" className="visually-hidden">Video file path</label>
+            <input
+              id="video-path-input"
+              type="text"
+              className="input path-text-input"
+              placeholder="C:\Videos\episode.mp4"
+              value={pathInput}
+              onChange={e => setPathInput(e.target.value)}
+            />
+            <button type="submit" className="btn btn-secondary" disabled={!pathInput.trim()}>
+              Open
+            </button>
+          </form>
+        </details>
+      )}
     </div>
-    
-    {!uploading && (
-      <div className="uploader-path-input">
-        <div className="path-divider"><span>OR</span></div>
-        <form className="path-form" onSubmit={handlePathSubmit}>
-          <input 
-            type="text" 
-            className="input text-input" 
-            placeholder="Paste absolute path (e.g. C:\Videos\clip.mp4)" 
-            value={pathInput}
-            onChange={e => setPathInput(e.target.value)}
-          />
-          <button type="submit" className="btn btn-primary path-btn" disabled={!pathInput.trim()}>
-            <Zap size={14}/> Instant Load
-          </button>
-        </form>
-      </div>
-    )}
-  </div>
   )
 }
