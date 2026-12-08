@@ -20,7 +20,7 @@ import { create } from 'zustand'
 const useEditorStore = create((set, get) => ({
   // ── Job ──
   jobId: null,
-  status: 'idle',          // idle | uploading | transcribing | correcting | analyzing | exporting | exported | error
+  status: 'idle',          // idle | uploading | transcribing | correcting | analyzing | exporting | exported | cancelled | error
   filename: '',
   duration: 0,
   language: null,
@@ -29,19 +29,21 @@ const useEditorStore = create((set, get) => ({
   // ── Content ──
   segments: [],
   _segmentIds: new Set(),
+  liveSegmentId: null,
   cuts: [],
   exportFiles: [],
+  waveform: [],
 
   // ── UI ──
   videoUrl: null,
   currentTime: 0,
   isGlobalScrubbing: false,
   selectedSegmentId: null,
-  progress: { step: '', pct: 0, message: '' },
+  progress: { step: '', pct: 0, message: '', stage: '', updatedAt: 0, terminal: false, stalled: false },
   toasts: [],
 
   // ── Settings ──
-  modelSize: 'base',
+  modelSize: 'tiny',
   analysisSettings: {
     threshold: 0.5,
     minDuration: 5,
@@ -57,6 +59,15 @@ const useEditorStore = create((set, get) => ({
     aspectRatio: 'horizontal', // horizontal | vertical
   },
 
+  /** Settings for the video reels to be created — configured before entering the timeline. */
+  reelSettings: {
+    aspectRatio: 'vertical', // horizontal | vertical | vertical-ai
+    minDuration: 15,
+    maxDuration: 60,
+    maxShorts: 5,
+    burnSubtitles: true,
+  },
+
   // ── Actions ──
 
   setJob: (job) => set({
@@ -66,6 +77,11 @@ const useEditorStore = create((set, get) => ({
     duration: job.duration || 0,
     language: job.language || null,
     error: null,
+    segments: [],
+    _segmentIds: new Set(),
+    liveSegmentId: null,
+    cuts: [],
+    waveform: [],
   }),
 
   setStatus: (status) => set({ status }),
@@ -75,14 +91,23 @@ const useEditorStore = create((set, get) => ({
   setIsGlobalScrubbing: (isScrubbing) => set({ isGlobalScrubbing: isScrubbing }),
   setDuration: (d) => set({ duration: d }),
 
-  setSegments: (segments) => set({ segments }),
+  setSegments: (segments) => set({
+    segments,
+    _segmentIds: new Set(segments.map(s => s.id)),
+  }),
+
+  clearSegments: () => set({ segments: [], _segmentIds: new Set(), liveSegmentId: null }),
+
+  setWaveform: (waveform) => set({ waveform: Array.isArray(waveform) ? waveform : [] }),
 
   appendSegment: (segment) => set((state) => {
     if (state._segmentIds.has(segment.id)) return state;
     const newIds = new Set(state._segmentIds);
     newIds.add(segment.id);
-    return { segments: [...state.segments, segment], _segmentIds: newIds };
+    return { segments: [...state.segments, segment], _segmentIds: newIds, liveSegmentId: segment.id };
   }),
+
+  clearLiveSegment: () => set({ liveSegmentId: null }),
 
   setCuts: (cuts) => set({ cuts }),
 
@@ -104,8 +129,54 @@ const useEditorStore = create((set, get) => ({
 
   setExportFiles: (files) => set({ exportFiles: files }),
 
-  setProgress: (step, pct, message = '') =>
-    set({ progress: { step, pct, message } }),
+  /** Start a new pipeline run, clearing any previous percentage. */
+  beginProgress: (step, pct, message = '', stage = '') =>
+    set({ progress: {
+      step,
+      pct: Math.max(0, Math.min(100, pct)),
+      message,
+      stage,
+      updatedAt: Date.now(),
+      terminal: false,
+      stalled: false,
+    } }),
+
+  /** Monotonic progress update: never let a reconnecting stream move backwards. */
+  setProgress: (step, pct, message = '', stage = null) =>
+    set((state) => {
+      const sameStep = state.progress.step === step
+      const prevPct = sameStep ? state.progress.pct : 0
+      const nextPct = pct == null || pct < 0
+        ? prevPct
+        : Math.max(prevPct, Math.min(100, pct))
+      return {
+        progress: {
+          step,
+          pct: nextPct,
+          message: message || (sameStep ? state.progress.message : ''),
+          stage: stage ?? (sameStep ? state.progress.stage : ''),
+          updatedAt: Date.now(),
+          terminal: sameStep ? state.progress.terminal : false,
+          stalled: false,
+        },
+      }
+    }),
+
+  /** Server-confirmed stall flag; deliberately does not refresh updatedAt. */
+  setStalled: (stalled) =>
+    set((state) => ({
+      progress: { ...state.progress, stalled: Boolean(stalled) },
+    })),
+
+  /** Refresh the status line without changing progress or the stall timer. */
+  setProgressMessage: (message, stage = null) =>
+    set((state) => ({
+      progress: {
+        ...state.progress,
+        message: message || state.progress.message,
+        stage: stage ?? state.progress.stage,
+      },
+    })),
 
   setError: (error) => set({ status: 'error', error }),
 
@@ -169,12 +240,14 @@ const useEditorStore = create((set, get) => ({
       error: null,
       segments: [],
       _segmentIds: new Set(),
+      liveSegmentId: null,
       cuts: [],
       exportFiles: [],
+      waveform: [],
       videoUrl: null,
       currentTime: 0,
       selectedSegmentId: null,
-      progress: { step: '', pct: 0, message: '' },
+      progress: { step: '', pct: 0, message: '', stage: '', updatedAt: 0, terminal: false, stalled: false },
     })
   },
 

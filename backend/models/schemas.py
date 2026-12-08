@@ -58,9 +58,9 @@ class TranscriptSegment(BaseModel):
 # ---------------------------------------------------------------------------
 
 class TranscriptionRequest(BaseModel):
-    model_size: str = "base"            # tiny | base | small | medium | large-v3
+    model_size: str = "tiny"            # tiny | base | small | medium | large-v3
     language: Optional[str] = None      # None = auto-detect
-    word_timestamps: bool = True
+    word_timestamps: bool = False
 
 
 class TranscriptionResponse(BaseModel):

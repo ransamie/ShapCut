@@ -355,6 +355,28 @@
   flex-shrink: 0;
 }
 
+.import-config-row--toggle {
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.import-config-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.import-config-toggle input {
+  accent-color: var(--color-accent-light);
+  width: 16px;
+  height: 16px;
+}
+
 @media (max-width: 820px) {
   .import-stage {
     grid-template-columns: 1fr;

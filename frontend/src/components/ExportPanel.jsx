@@ -8,6 +8,24 @@ import Dropdown from './Dropdown'
 import { exportJob, getExportUrl, getSrtUrl, openEventStream, pollJobUntil, resolveApiUrl } from '../api/client'
 import './ExportPanel.css'
 
+// ── Completion notification (shared pattern) ───────────────────────────────
+let notifiedExportJobId = null
+
+function notifyExportDone(jobId, message) {
+  if (notifiedExportJobId === jobId) return
+  notifiedExportJobId = jobId
+  document.title = `✅ ${message} — ShapCut`
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    new Notification('ShapCut', { body: message, icon: '/logo.png' })
+  } else if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    Notification.requestPermission().then(perm => {
+      if (perm === 'granted') {
+        new Notification('ShapCut', { body: message, icon: '/logo.png' })
+      }
+    })
+  }
+}
+
 const ASPECT_OPTIONS = [
   { value: 'horizontal', label: '16:9', sub: 'Original', icon: RectangleHorizontal },
   { value: 'vertical', label: '9:16', sub: 'Center crop', icon: RectangleVertical },
@@ -17,7 +35,7 @@ const ASPECT_OPTIONS = [
 export default function ExportPanel() {
   const {
     jobId, cuts, exportFiles, exportSettings, setExportSettings,
-    setExportFiles, setStatus, setProgress, addToast,
+    setExportFiles, setStatus, setProgress, setProgressMessage, beginProgress, addToast,
   } = useEditorStore()
   const [exporting, setExporting] = useState(false)
 
@@ -27,19 +45,12 @@ export default function ExportPanel() {
     if (!canExport || exporting) return
     setExporting(true)
     setStatus('exporting')
-    setProgress('export', 0, 'Starting export…')
+    beginProgress('export', 2, 'Starting export…', 'export')
 
-    const es = openEventStream(jobId, (event) => {
-      if (event.step === 'export') {
-        setProgress('export', event.progress, event.message)
-        if (event.progress >= 100 || event.progress < 0) {
-          es.close()
-          setExporting(false)
-        }
-      }
-    })
-
+    let stream = null
     try {
+      // Reset server progress before connecting so the first snapshot can
+      // never be a stale terminal event from a previous export.
       await exportJob(jobId, {
         outputFormat: exportSettings.format,
         burnSubtitles: exportSettings.burnSubtitles,
@@ -49,16 +60,23 @@ export default function ExportPanel() {
         aspect_ratio: exportSettings.aspectRatio,
       })
 
+      stream = openEventStream(jobId, (event) => {
+        if (event.step === 'export' && event.progress >= 0) {
+          setProgress('export', event.progress, event.message, event.stage)
+        }
+      }, () => setProgressMessage('Reconnecting to the local engine…'))
+
       const job = await pollJobUntil(
         jobId,
         j => ['exported', 'error'].includes(j.status),
-        { interval: 1000, timeout: 300000 }
+        { interval: 1000, timeout: 2 * 60 * 60 * 1000 }
       )
       if (job.status === 'exported') {
         setExportFiles(job.export_files || [])
         setStatus('exported')
         addToast('success', `Exported ${job.export_files?.length || 0} file(s)`)
         setProgress('export', 100, 'Done')
+        notifyExportDone(jobId, `Exported ${job.export_files?.length || 0} file(s)`)
 
         if (job.zip_url) {
           const link = document.createElement('a')
@@ -74,7 +92,7 @@ export default function ExportPanel() {
       setStatus('error')
     } finally {
       setExporting(false)
-      es.close()
+      if (stream) stream.close()
     }
   }
 

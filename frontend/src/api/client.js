@@ -65,10 +65,18 @@ export async function uploadVideoFromPath(path) {
 
 // ---------- Transcription ----------
 
-export async function transcribeJob(jobId, { modelSize = 'base', language = null } = {}) {
+export async function transcribeJob(jobId, { modelSize = 'tiny', language = null } = {}) {
   const params = new URLSearchParams({ model_size: modelSize })
   if (language) params.append('language', language)
   return request('POST', `/transcribe/${jobId}?${params}`)
+}
+
+export async function cancelTranscription(jobId) {
+  return request('POST', `/transcribe/${jobId}/cancel`)
+}
+
+export async function cancelJob(jobId) {
+  return request('POST', `/jobs/${jobId}/cancel`)
 }
 
 export async function importSubtitles(jobId, file) {
@@ -120,6 +128,14 @@ export async function getSegments(jobId) {
   return request('GET', `/jobs/${jobId}/segments`)
 }
 
+export async function getWaveform(jobId) {
+  return request('GET', `/jobs/${jobId}/waveform`)
+}
+
+export async function getJobProgress(jobId) {
+  return request('GET', `/jobs/${jobId}/progress`)
+}
+
 export async function deleteJob(jobId) {
   return request('DELETE', `/jobs/${jobId}`)
 }
@@ -155,7 +171,7 @@ export function getSrtUrl(jobId) {
 
 // ---------- Polling helper ----------
 
-export async function pollJobUntil(jobId, condition, { interval = 1500, timeout = 600000 } = {}) {
+export async function pollJobUntil(jobId, condition, { interval = 1500, timeout = 6 * 3600 * 1000 } = {}) {
   const start = Date.now()
   while (Date.now() - start < timeout) {
     const job = await getJob(jobId)
@@ -171,6 +187,7 @@ export async function pollJobUntil(jobId, condition, { interval = 1500, timeout 
 export function openEventStream(jobId, onEvent, onReconnect) {
   let es = null
   let closed = false
+  let done = false
   let retryTimer = null
 
   function connect() {
@@ -178,13 +195,17 @@ export function openEventStream(jobId, onEvent, onReconnect) {
     es = new EventSource(`${BASE}/events/${jobId}`)
 
     es.onmessage = (e) => {
-      try { onEvent(JSON.parse(e.data)) } catch (_) {}
+      try {
+        const event = JSON.parse(e.data)
+        if (event.terminal) done = true
+        onEvent(event)
+      } catch (_) {}
     }
 
     es.onerror = () => {
       es.close()
-      if (closed) return
-      // Auto-reconnect after 2 s — the transcription job is still running server-side
+      if (closed || done) return
+      // Auto-reconnect after 2 s — the job is still running server-side.
       retryTimer = setTimeout(() => {
         if (onReconnect) onReconnect()
         connect()

@@ -67,6 +67,11 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller opencv-python mediapipe numpy
           
+      - name: Bundle Tiny Speech Model
+        working-directory: ./backend
+        run: |
+          python -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='Systran/faster-whisper-tiny', local_dir='models/faster-whisper-tiny', local_dir_use_symlinks=False, allow_patterns=['config.json','model.bin','tokenizer.json','vocabulary.txt','preprocessor_config.json'])"
+
       - name: Build Python Backend (PyInstaller)
         working-directory: ./backend
         run: |

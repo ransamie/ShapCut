@@ -8,6 +8,7 @@ backend/venv/
 backend/.env
 backend/uploads/
 backend/exports/
+backend/models/faster-whisper-*/
 *.egg-info/
 dist/
 build/
