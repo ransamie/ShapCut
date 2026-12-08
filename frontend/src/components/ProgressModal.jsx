@@ -3,6 +3,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import useEditorStore from '../store/editorStore'
+import { cancelJob } from '../api/client'
 import './ProgressModal.css'
 
 const STEP_LABELS = {
@@ -12,35 +13,71 @@ const STEP_LABELS = {
   export: 'Rendering short clips',
 }
 
+const TRANSCRIPTION_STAGES = [
+  { id: 'audio', label: 'Audio' },
+  { id: 'model', label: 'Model' },
+  { id: 'load', label: 'Load' },
+  { id: 'speech', label: 'Speech' },
+  { id: 'save', label: 'Save' },
+]
+
+const STAGE_INDEX = {
+  prepare: 0,
+  extract: 0,
+  waveform: 0,
+  download: 1,
+  load: 2,
+  transcribe: 3,
+  save: 4,
+  done: 4,
+}
+
 export default function ProgressModal() {
-  const { status, progress } = useEditorStore()
+  const { status, progress, jobId } = useEditorStore()
   const activeSteps = ['transcribing', 'correcting', 'analyzing', 'exporting']
   const isActive = activeSteps.includes(status)
+  const canCancel = isActive
 
-  const stepRef = useRef(progress.step)
-  const startRef = useRef(Date.now())
+  const stageRef = useRef(progress.stage)
+  const stageStartRef = useRef(Date.now())
+  const speechStartRef = useRef(0)
   const [etaStr, setEtaStr] = useState('')
+  const [now, setNow] = useState(Date.now())
+  const [cancelRequested, setCancelRequested] = useState(false)
+  const [cancelError, setCancelError] = useState('')
 
   const pct = Math.max(0, Math.min(100, progress.pct || 0))
 
   useEffect(() => {
     if (!isActive) {
       setEtaStr('')
+      setCancelRequested(false)
+      setCancelError('')
+      speechStartRef.current = 0
       return
     }
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 3000)
+    return () => clearInterval(timer)
+  }, [isActive])
 
-    if (progress.step !== stepRef.current) {
-      stepRef.current = progress.step
-      startRef.current = Date.now()
+  useEffect(() => {
+    if (progress.stage !== stageRef.current) {
+      stageRef.current = progress.stage
+      stageStartRef.current = Date.now()
+      speechStartRef.current = 0
       setEtaStr('')
       return
     }
 
-    if (pct > 5 && pct < 100) {
-      const elapsedMs = Date.now() - startRef.current
-      const msPerPct = elapsedMs / pct
+    // Only estimate during the actual speech pass. The engine may spend a
+    // while pre-scanning long audio at 66%, so start the clock on the first
+    // real caption rather than when the speech stage begins.
+    if (progress.stage === 'transcribe' && pct > 66 && pct < 100) {
+      if (!speechStartRef.current) speechStartRef.current = Date.now()
+      const elapsedMs = Date.now() - speechStartRef.current
+      const msPerPct = elapsedMs / Math.max(1, pct - 66)
       const msRemaining = msPerPct * (100 - pct)
-
       if (msRemaining > 0 && msRemaining < 3600000) {
         const totalSecs = Math.floor(msRemaining / 1000)
         const m = Math.floor(totalSecs / 60)
@@ -50,11 +87,27 @@ export default function ProgressModal() {
     } else if (pct >= 100) {
       setEtaStr('')
     }
-  }, [progress.step, pct, isActive])
+  }, [progress.stage, pct, isActive])
 
   if (!isActive) return null
 
   const label = STEP_LABELS[progress.step] || progress.step || 'Processing…'
+  const idleSeconds = progress.updatedAt ? Math.floor((now - progress.updatedAt) / 1000) : 0
+  const stalled = isActive && (progress.stalled || (progress.updatedAt > 0 && idleSeconds >= 45))
+
+  const activeStage = STAGE_INDEX[progress.stage] ?? -1
+
+  const handleCancel = async () => {
+    if (!jobId || cancelRequested) return
+    setCancelRequested(true)
+    setCancelError('')
+    try {
+      await cancelJob(jobId)
+    } catch (err) {
+      setCancelRequested(false)
+      setCancelError(err.message || 'Could not cancel')
+    }
+  }
 
   return (
     <aside className="progress-widget-container" aria-label="Task progress">
@@ -68,6 +121,22 @@ export default function ProgressModal() {
             </p>
           </div>
         </div>
+
+        {progress.step === 'transcription' && activeStage >= 0 && (
+          <ol className="modal-stages" aria-label="Transcription stages">
+            {TRANSCRIPTION_STAGES.map((stage, idx) => (
+              <li
+                key={stage.id}
+                className={`modal-stage ${idx < activeStage ? 'done' : ''} ${idx === activeStage ? 'active' : ''}`}
+                aria-current={idx === activeStage ? 'step' : undefined}
+              >
+                <span className="modal-stage-dot" aria-hidden="true" />
+                {stage.label}
+              </li>
+            ))}
+          </ol>
+        )}
+
         <progress
           className="native-progress"
           max={100}
@@ -78,6 +147,28 @@ export default function ProgressModal() {
           <span className="modal-pct">{pct.toFixed(0)}%</span>
           {etaStr && <span className="modal-eta">{etaStr}</span>}
         </div>
+
+        {stalled && (
+          <p className="modal-warning" role="alert">
+            No progress for {idleSeconds}s. The engine may be stuck — cancel to stop
+            it, then retry.
+          </p>
+        )}
+
+        {cancelError && <p className="modal-error" role="alert">{cancelError}</p>}
+
+        {canCancel && (
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm modal-cancel"
+              onClick={handleCancel}
+              disabled={cancelRequested}
+            >
+              {cancelRequested ? 'Cancelling…' : `Cancel ${label}`}
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   )

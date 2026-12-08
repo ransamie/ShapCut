@@ -5,8 +5,22 @@ aiofiles==23.2.1
 pydantic==2.7.4
 pydantic-settings==2.3.4
 
-# Transcription
+# Transcription (local, no AI/LLM API)
 faster-whisper==1.0.3
+av>=11,<13
+ctranslate2>=4.4,<5
+onnxruntime>=1.18,<2
+
+# Model download / runtime dependencies that PyInstaller must see explicitly.
+# faster-whisper 1.0.3 imports `requests` without declaring it, which is what
+# broke the first packaged build.
+requests==2.32.3
+huggingface_hub==0.24.7
+filelock==3.15.4
+fsspec==2024.6.1
+packaging==24.1
+PyYAML==6.0.1
+typing-extensions==4.12.2
 
 # NLP / Text Analysis
 # language-tool-python is removed to save space, correction.py falls back safely.

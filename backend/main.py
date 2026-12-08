@@ -22,11 +22,13 @@ import asyncio
 import logging
 import shutil
 import json
+import time
+import threading
 import zipfile
 import urllib.parse
 from pathlib import Path
 from typing import Optional, AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import (
     FastAPI, UploadFile, File, HTTPException, BackgroundTasks,
@@ -47,7 +49,10 @@ from models.schemas import (
     ExportRequest, ExportResponse,
     TranscriptSegment, SegmentImpact,
 )
-from services.transcription import transcribe_video, load_subtitle_file, export_srt
+from services.transcription import (
+    transcribe_video, load_subtitle_file, export_srt,
+    TranscriptionCancelled, TranscriptionStalled, get_engine_status,
+)
 from services.correction import correct_segments
 from services.analysis import analyze_segments, toggle_segment_mark
 from services.video_editor import cut_and_export, export_srt_for_cuts
@@ -85,20 +90,32 @@ jobs: dict[str, dict] = {}
 # SSE event queues per job_id
 event_queues: dict[str, asyncio.Queue] = {}
 
+# Cooperative cancellation flags per job_id (threading.Event)
+cancel_events: dict[str, threading.Event] = {}
+
+# A background thread that reports no progress for this long is considered stuck.
+STALL_WARN_SECONDS = float(os.getenv("SHAPCUT_STALL_WARN", "45"))
+STALL_FAIL_SECONDS = float(os.getenv("SHAPCUT_JOB_STALL_TIMEOUT", "300"))
 
 main_loop = None
+_watchdog_task = None
 
 # ---------------------------------------------------------------------------
 # Lifespan
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global main_loop
+    global main_loop, _watchdog_task
     main_loop = asyncio.get_running_loop()
     UPLOAD_DIR.mkdir(exist_ok=True)
     EXPORT_DIR.mkdir(exist_ok=True)
+    _watchdog_task = asyncio.create_task(_transcription_watchdog())
     logger.info("ShapCut backend started ✓")
     yield
+    if _watchdog_task:
+        _watchdog_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await _watchdog_task
     logger.info("ShapCut backend shutting down…")
 
 
@@ -143,17 +160,203 @@ def _export_dir(job_id: str) -> Path:
     return d
 
 
-def _push_event(job_id: str, step: str, progress: float, message: str = "", data: dict = None):
-    """Push a progress event to the SSE queue for a job."""
-    if job_id in event_queues:
-        event = {"step": step, "progress": progress, "message": message}
-        if data:
-            event.update(data)
+def _new_job(job_id: str, video_path: str, filename: str, **extra) -> dict:
+    now = time.time()
+    return {
+        "job_id": job_id,
+        "status": "uploaded",
+        "video_path": video_path,
+        "filename": filename,
+        "segments": [],
+        "cuts": [],
+        "language": None,
+        "duration": 0.0,
+        "srt_path": None,
+        "export_files": [],
+        "progress": {
+            "step": "",
+            "pct": 0.0,
+            "message": "",
+            "stage": "",
+            "updated_at": now,
+            "terminal": False,
+        },
+        "waveform": [],
+        "started_at": now,
+        "last_progress_at": now,
+        **extra,
+    }
+
+
+def _push_event(
+    job_id: str,
+    step: str,
+    progress: Optional[float] = None,
+    message: str = "",
+    data: Optional[dict] = None,
+    terminal: bool = False,
+):
+    """
+    Persist a progress snapshot and push it to the SSE queue.
+
+    Progress is monotonic per step and is *never* sent as -1, so clients can
+    keep a stable percentage while status messages change.
+    """
+    now = time.time()
+    event = {
+        "step": step,
+        "progress": -1,
+        "message": message,
+        "terminal": bool(terminal),
+    }
+    if data:
+        event.update(data)
+    # Real events clear a previous stall warning; watchdog events opt in.
+    event.setdefault("stalled", False)
+
+    job = jobs.get(job_id)
+    if job is not None:
+        current = job.get("progress") or {}
+        if step in ("transcription", "correction", "analysis", "export"):
+            prev_pct = float(current.get("pct", 0) or 0) if current.get("step") == step else 0.0
+            pct = prev_pct
+            if progress is not None:
+                pct = max(prev_pct, min(100.0, max(0.0, float(progress))))
+                job["last_progress_at"] = now
+                job.pop("_stall_warned", None)
+            stage = (data or {}).get("stage") or current.get("stage", "")
+            if progress is not None or message:
+                current = {
+                    "step": step,
+                    "pct": pct,
+                    "message": message or current.get("message", ""),
+                    "stage": stage,
+                    "updated_at": now,
+                    "terminal": bool(terminal),
+                }
+                job["progress"] = current
+            event["progress"] = float(current.get("pct", pct) or 0)
+            event["stage"] = current.get("stage", stage)
+        else:
+            # Segment / waveform / heartbeat events must not reset progress.
+            event["progress"] = float(current.get("pct", 0) or 0)
+            event["stage"] = current.get("stage", "")
+        job["last_event_at"] = now
+
+    queue = event_queues.get(job_id)
+    if queue is None:
+        queue = asyncio.Queue(maxsize=200)
+        event_queues[job_id] = queue
+
+    def _put():
         try:
-            if main_loop:
-                main_loop.call_soon_threadsafe(event_queues[job_id].put_nowait, event)
-        except Exception as e:
-            pass
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+    try:
+        if main_loop and main_loop.is_running():
+            main_loop.call_soon_threadsafe(_put)
+        else:
+            _put()
+    except Exception:
+        logger.debug("Could not enqueue event for %s", job_id, exc_info=True)
+
+
+def _begin_step(job_id: str, step: str, pct: float, message: str, stage: str = ""):
+    """Reset persisted progress for a new pipeline run."""
+    job = jobs.get(job_id)
+    if job is None:
+        return
+    now = time.time()
+    job["progress"] = {
+        "step": step,
+        "pct": float(pct),
+        "message": message,
+        "stage": stage,
+        "updated_at": now,
+        "terminal": False,
+    }
+    job["last_progress_at"] = now
+    job["last_event_at"] = now
+    job.pop("_stall_warned", None)
+
+    # Drop queued events from the previous pipeline step so a new SSE client
+    # cannot consume an old terminal event and close immediately.
+    queue = event_queues.get(job_id)
+    if queue is not None:
+        while not queue.empty():
+            with suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+
+
+def _snapshot_event(job_id: str) -> dict:
+    job = jobs[job_id]
+    progress = job.get("progress") or {}
+    status = job.get("status")
+    terminal = bool(progress.get("terminal")) or status in (
+        "transcribed", "corrected", "analyzed", "exported", "error", "cancelled",
+    )
+    event = {
+        "step": progress.get("step") or "snapshot",
+        "progress": float(progress.get("pct", 0) or 0),
+        "message": progress.get("message", ""),
+        "stage": progress.get("stage", ""),
+        "snapshot": True,
+        "terminal": terminal,
+        "stalled": bool(job.get("_stall_warned")),
+        "job_status": status,
+    }
+    if job.get("waveform"):
+        event["waveform"] = job["waveform"]
+    return event
+
+
+async def _transcription_watchdog():
+    """Backstop for engine hangs: warn, then fail/cancel a silent job."""
+    while True:
+        try:
+            await asyncio.sleep(5)
+            now = time.time()
+            for job_id, job in list(jobs.items()):
+                if job.get("status") != "transcribing":
+                    continue
+                last = float(job.get("last_progress_at") or job.get("started_at") or now)
+                idle = now - last
+                if idle > STALL_WARN_SECONDS and not job.get("_stall_warned"):
+                    job["_stall_warned"] = True
+                    progress = job.get("progress") or {}
+                    _push_event(
+                        job_id, "transcription", None,
+                        "Still working — waiting for the local speech engine…",
+                        data={"stage": progress.get("stage") or "transcribe", "stalled": True},
+                    )
+                if idle > STALL_FAIL_SECONDS:
+                    job["status"] = "error"
+                    job["error"] = (
+                        f"Transcription stalled: no progress for {int(idle)} seconds. "
+                        "Cancel and retry, or try a shorter video."
+                    )
+                    cancel_event = cancel_events.get(job_id)
+                    if cancel_event is not None:
+                        cancel_event.set()
+                    _push_event(
+                        job_id, "transcription", None,
+                        f"Error: {job['error']}",
+                        data={"stage": "error"}, terminal=True,
+                    )
+                    logger.error("Watchdog failed stalled job %s", job_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Transcription watchdog error")
 
 
 def _segments_to_dict(segments: list[TranscriptSegment]) -> list[dict]:
@@ -169,7 +372,29 @@ def _segments_from_dict(data: list[dict]) -> list[TranscriptSegment]:
 # ---------------------------------------------------------------------------
 @app.get("/api/health", tags=["System"])
 async def health():
-    return {"status": "ok", "service": "ShapCut API v1.1.0"}
+    try:
+        engine = get_engine_status()
+        available = bool(engine.get("available"))
+        missing = engine.get("missing_packages", [])
+        models = sorted(engine.get("models", {}).keys())
+    except Exception as exc:
+        logger.warning("Engine health check failed: %s", exc)
+        available, missing, models = False, ["engine"], []
+    return {
+        "status": "ok" if available else "degraded",
+        "service": "ShapCut API v1.2.0",
+        "transcription": {
+            "available": available,
+            "missing_packages": missing,
+            "local_models": models,
+        },
+    }
+
+
+@app.get("/api/engine", tags=["System"])
+async def engine_health():
+    """Detailed local engine status (dependencies, device, local models)."""
+    return get_engine_status()
 
 
 # ---------------------------------------------------------------------------
@@ -200,19 +425,8 @@ async def upload_video(file: UploadFile = File(...)):
                 )
             await f.write(chunk)
 
-    jobs[job_id] = {
-        "job_id": job_id,
-        "status": "uploaded",
-        "video_path": str(video_path),
-        "filename": file.filename,
-        "segments": [],
-        "cuts": [],
-        "language": None,
-        "duration": 0.0,
-        "srt_path": None,
-        "export_files": [],
-    }
-    event_queues[job_id] = asyncio.Queue(maxsize=100)
+    jobs[job_id] = _new_job(job_id, str(video_path), file.filename or "")
+    event_queues[job_id] = asyncio.Queue(maxsize=200)
     logger.info(f"Uploaded: {file.filename} → job {job_id}")
     return {"job_id": job_id, "filename": file.filename, "video_url": f"http://127.0.0.1:8000/static_jobs/{job_id}/source{ext}"}
 
@@ -245,19 +459,8 @@ async def upload_video_from_path(req: UploadPathRequest):
     # We store the absolute native path, and stream it via a dedicated endpoint.
     video_path = str(file_path)
 
-    jobs[job_id] = {
-        "job_id": job_id,
-        "status": "uploaded",
-        "video_path": video_path,
-        "filename": file_path.name,
-        "segments": [],
-        "cuts": [],
-        "language": None,
-        "duration": 0.0,
-        "srt_path": None,
-        "export_files": [],
-    }
-    event_queues[job_id] = asyncio.Queue(maxsize=100)
+    jobs[job_id] = _new_job(job_id, video_path, file_path.name)
+    event_queues[job_id] = asyncio.Queue(maxsize=200)
     logger.info(f"Instant load (Zero Copy): {file_path.name} → job {job_id}")
     
     # URL for frontend to stream the video directly from its original drive location
@@ -335,68 +538,234 @@ async def stream_local(job_id: str, request: Request):
 async def transcribe(
     job_id: str,
     background_tasks: BackgroundTasks,
-    model_size: str = "base",
+    model_size: str = "tiny",
     language: Optional[str] = None,
 ):
     """Start transcription of uploaded video in the background."""
     job = _get_job(job_id)
-    jobs[job_id]["status"] = "transcribing"
+
+    # Do not start a second run on the same job.
+    if job.get("status") == "transcribing":
+        return {"job_id": job_id, "status": "transcribing", "existing": True}
+
+    # Cancel any stale worker from an earlier run before resetting state.
+    previous = cancel_events.pop(job_id, None)
+    if previous is not None:
+        previous.set()
+
+    cancel_event = threading.Event()
+    cancel_events[job_id] = cancel_event
+
+    queue = event_queues.get(job_id)
+    if queue is not None:
+        while not queue.empty():
+            with suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+
+    now = time.time()
+    job.update({
+        "status": "transcribing",
+        "error": None,
+        "progress": {
+            "step": "transcription",
+            "pct": 2.0,
+            "message": "Starting transcription…",
+            "stage": "prepare",
+            "updated_at": now,
+            "terminal": False,
+        },
+        "started_at": now,
+        "last_progress_at": now,
+        "last_event_at": now,
+        "_stall_warned": False,
+    })
+    job.pop("_partial_segments", None)
+
+    _push_event(
+        job_id, "transcription", 2, "Starting transcription…",
+        data={"stage": "prepare"},
+    )
     background_tasks.add_task(
-        _run_transcription, job_id, job["video_path"], model_size, language
+        _run_transcription, job_id, job["video_path"], model_size, language, cancel_event
     )
     return {"job_id": job_id, "status": "transcribing"}
 
 
+@app.post("/api/transcribe/{job_id}/cancel", tags=["Pipeline"])
+async def cancel_transcription(job_id: str):
+    """Ask the running transcription worker to stop as soon as it can."""
+    job = _get_job(job_id)
+
+    if job.get("status") != "transcribing":
+        return {"job_id": job_id, "cancelled": False, "status": job.get("status")}
+
+    cancel_event = cancel_events.get(job_id)
+    if cancel_event is None:
+        # The worker may still be starting; create the flag it will pick up.
+        cancel_event = threading.Event()
+        cancel_events[job_id] = cancel_event
+    cancel_event.set()
+    _push_event(
+        job_id, "transcription", None, "Cancelling…",
+        data={"stage": "cancel"},
+    )
+    return {"job_id": job_id, "cancelled": True, "status": "transcribing"}
+
+
+@app.post("/api/jobs/{job_id}/cancel", tags=["Pipeline"])
+async def cancel_job(job_id: str):
+    """Ask the running worker (any stage) to stop as soon as it can."""
+    job = _get_job(job_id)
+    status = job.get("status")
+    active = status in ("transcribing", "correcting", "analyzing", "exporting")
+    if not active:
+        return {"job_id": job_id, "cancelled": False, "status": status}
+
+    cancel_event = cancel_events.get(job_id)
+    if cancel_event is None:
+        cancel_event = threading.Event()
+        cancel_events[job_id] = cancel_event
+    cancel_event.set()
+
+    # Mark cancelled immediately so the UI reflects it; background task
+    # will observe it on its next checkpoint and discard results.
+    jobs[job_id]["status"] = "cancelled"
+    jobs[job_id]["error"] = None
+    step = status if status in ("transcribing", "correction", "analysis", "export") else "transcription"
+    _push_event(
+        job_id, step, None, "Cancelled",
+        data={"stage": "cancelled"}, terminal=True,
+    )
+    return {"job_id": job_id, "cancelled": True, "status": "cancelled"}
+
+
 async def _run_transcription(
-    job_id: str, video_path: str, model_size: str, language: Optional[str]
+    job_id: str, video_path: str, model_size: str, language: Optional[str],
+    cancel_event: threading.Event,
 ):
     """Background transcription task."""
+    stage = {"value": "prepare"}
+
+    def on_progress(p: float):
+        pct = max(2, min(100, int(round(p * 100))))
+        _push_event(
+            job_id, "transcription", pct, "",
+            data={"stage": stage["value"]},
+        )
+
+    def on_status(msg: str, stage_name: Optional[str] = None):
+        if stage_name:
+            stage["value"] = stage_name
+        _push_event(
+            job_id, "transcription", None, msg,
+            data={"stage": stage["value"]},
+        )
+
+    def on_segment(seg: TranscriptSegment):
+        job = jobs.get(job_id)
+        if job is not None:
+            job.setdefault("_partial_segments", []).append(seg.model_dump())
+        _push_event(
+            job_id, "transcription_segment", None, "",
+            data={"segment": seg.model_dump(), "stage": stage["value"]},
+        )
+
+    def on_waveform(peaks: list[float]):
+        job = jobs.get(job_id)
+        if job is not None:
+            job["waveform"] = peaks
+        _push_event(
+            job_id, "waveform", None, "",
+            data={"waveform": peaks, "stage": "waveform"},
+        )
+
     try:
-        _push_event(job_id, "transcription", 5, "Starting transcription…")
-        loop = asyncio.get_event_loop()
-        
-        def on_progress(p: float):
-            pct = max(5, int(p * 100))
-            _push_event(job_id, "transcription", pct, "")
-
-        def on_status(msg: str):
-            # Keep whatever % was last reported, just update the message
-            _push_event(job_id, "transcription", -1, msg)
-
-        def on_segment(seg: TranscriptSegment):
-            _push_event(job_id, "transcription_segment", -1, "", data={"segment": seg.model_dump()})
+        _push_event(
+            job_id, "transcription", 2, "Starting transcription…",
+            data={"stage": "prepare"},
+        )
+        loop = asyncio.get_running_loop()
 
         segments, lang, duration = await loop.run_in_executor(
             None,
             lambda: transcribe_video(
-                video_path, 
-                model_size=model_size, 
-                language=language, 
+                video_path,
+                model_size=model_size,
+                language=language,
+                word_timestamps=False,
+                audio_path=str(_job_dir(job_id) / "audio.wav"),
+                keep_audio=True,
                 progress_callback=on_progress,
                 status_callback=on_status,
-                segment_callback=on_segment
+                segment_callback=on_segment,
+                waveform_callback=on_waveform,
+                cancel_event=cancel_event,
             ),
         )
 
-        _push_event(job_id, "transcription", 95, f"Saving {len(segments)} segments…")
+        if cancel_event.is_set():
+            raise TranscriptionCancelled("Transcription cancelled.")
 
-        # Save SRT
+        job = jobs.get(job_id)
+        if job is None:
+            return
+        if (job.get("progress") or {}).get("terminal"):
+            return  # watchdog/cancel already finalised this job
+
+        _push_event(
+            job_id, "transcription", 96,
+            f"Saving {len(segments)} caption line(s)…",
+            data={"stage": "save"},
+        )
+
         srt_path = str(_job_dir(job_id) / "transcript.srt")
         export_srt(segments, srt_path)
 
-        jobs[job_id].update({
+        job.update({
             "status": "transcribed",
             "segments": _segments_to_dict(segments),
             "language": lang,
             "duration": duration,
             "srt_path": srt_path,
         })
-        _push_event(job_id, "transcription", 100, "Transcription complete")
-    except Exception as e:
-        logger.exception(f"Transcription failed for {job_id}")
-        jobs[job_id]["status"] = "error"
-        jobs[job_id]["error"] = str(e)
-        _push_event(job_id, "transcription", -1, f"Error: {e}")
+        job.pop("_partial_segments", None)
+        _push_event(
+            job_id, "transcription", 100, "Transcription complete",
+            data={"stage": "done"}, terminal=True,
+        )
+    except TranscriptionCancelled:
+        logger.info("Transcription cancelled for %s", job_id)
+        job = jobs.get(job_id)
+        if job is not None and not (job.get("progress") or {}).get("terminal"):
+            job["status"] = "cancelled"
+            job.pop("_partial_segments", None)
+            _push_event(
+                job_id, "transcription", None, "Transcription cancelled",
+                data={"stage": "cancelled"}, terminal=True,
+            )
+    except TranscriptionStalled as exc:
+        logger.error("Transcription stalled for %s: %s", job_id, exc)
+        job = jobs.get(job_id)
+        if job is not None and not (job.get("progress") or {}).get("terminal"):
+            job["status"] = "error"
+            job["error"] = str(exc)
+            _push_event(
+                job_id, "transcription", None, f"Error: {exc}",
+                data={"stage": "error"}, terminal=True,
+            )
+    except Exception as exc:
+        logger.exception("Transcription failed for %s", job_id)
+        job = jobs.get(job_id)
+        if job is not None:
+            job["status"] = "error"
+            job["error"] = str(exc)
+            _push_event(
+                job_id, "transcription", None, f"Error: {exc}",
+                data={"stage": "error"}, terminal=True,
+            )
+    finally:
+        if cancel_events.get(job_id) is cancel_event:
+            cancel_events.pop(job_id, None)
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +807,7 @@ async def correct(job_id: str, background_tasks: BackgroundTasks):
             status_code=400, detail="No transcript found. Run transcription first."
         )
     jobs[job_id]["status"] = "correcting"
+    _begin_step(job_id, "correction", 10, "Starting correction…", "correct")
     background_tasks.add_task(_run_correction, job_id, job["segments"])
     return {"job_id": job_id, "status": "correcting"}
 
@@ -459,12 +829,15 @@ async def _run_correction(job_id: str, segments_data: list[dict]):
             "srt_path": srt_path,
             "corrections_made": n_corrections,
         })
-        _push_event(job_id, "correction", 100, f"{n_corrections} corrections made")
+        _push_event(
+            job_id, "correction", 100,
+            f"{n_corrections} corrections made", terminal=True,
+        )
     except Exception as e:
         logger.exception(f"Correction failed for {job_id}")
         jobs[job_id]["status"] = "error"
         jobs[job_id]["error"] = str(e)
-        _push_event(job_id, "correction", -1, f"Error: {e}")
+        _push_event(job_id, "correction", None, f"Error: {e}", terminal=True)
 
 
 # ---------------------------------------------------------------------------
@@ -486,6 +859,7 @@ async def analyze(
             status_code=400, detail="No transcript found. Transcribe first."
         )
     jobs[job_id]["status"] = "analyzing"
+    _begin_step(job_id, "analysis", 10, "Scoring segments…", "analyze")
     background_tasks.add_task(
         _run_analysis, job_id, job["segments"],
         impact_threshold, min_duration, max_duration, max_shorts
@@ -516,12 +890,15 @@ async def _run_analysis(
             "segments": _segments_to_dict(scored),
             "cuts": cuts,
         })
-        _push_event(job_id, "analysis", 100, f"Found {len(cuts)} suggested cuts")
+        _push_event(
+            job_id, "analysis", 100,
+            f"Found {len(cuts)} suggested cuts", terminal=True,
+        )
     except Exception as e:
         logger.exception(f"Analysis failed for {job_id}")
         jobs[job_id]["status"] = "error"
         jobs[job_id]["error"] = str(e)
-        _push_event(job_id, "analysis", -1, f"Error: {e}")
+        _push_event(job_id, "analysis", None, f"Error: {e}", terminal=True)
 
 
 # ---------------------------------------------------------------------------
@@ -587,6 +964,7 @@ async def export_video(
             detail="No cuts defined. Run analysis or add cuts manually.",
         )
     jobs[job_id]["status"] = "exporting"
+    _begin_step(job_id, "export", 2, "Preparing export…", "export")
     background_tasks.add_task(
         _run_export, job_id, job, output_format, burn_subtitles,
         crf, export_individual, export_merged, aspect_ratio
@@ -649,12 +1027,15 @@ async def _run_export(
             "export_dir": out_dir,
             "zip_url": f"/api/jobs/{job_id}/export/{zip_filename}"
         })
-        _push_event(job_id, "export", 100, f"Exported {len(output_files)} file(s) and packaged ZIP")
+        _push_event(
+            job_id, "export", 100,
+            f"Exported {len(output_files)} file(s) and packaged ZIP", terminal=True,
+        )
     except Exception as e:
         logger.exception(f"Export failed for {job_id}")
         jobs[job_id]["status"] = "error"
         jobs[job_id]["error"] = str(e)
-        _push_event(job_id, "export", -1, f"Error: {e}")
+        _push_event(job_id, "export", None, f"Error: {e}", terminal=True)
 
 
 # ---------------------------------------------------------------------------
@@ -664,8 +1045,11 @@ async def _run_export(
 async def get_job(job_id: str):
     """Return the current state of a job."""
     job = _get_job(job_id)
-    # Return without the full segment list for lighter response
-    return {k: v for k, v in job.items() if k != "segments"}
+    # Return without heavy or internal fields for a lighter response.
+    return {
+        k: v for k, v in job.items()
+        if k != "segments" and not k.startswith("_")
+    }
 
 
 @app.get("/api/jobs/{job_id}/segments", tags=["Jobs"])
@@ -673,6 +1057,30 @@ async def get_segments(job_id: str):
     """Return all transcript segments for a job."""
     job = _get_job(job_id)
     return {"job_id": job_id, "segments": job.get("segments", [])}
+
+
+@app.get("/api/jobs/{job_id}/waveform", tags=["Jobs"])
+async def get_waveform(job_id: str):
+    """Return cached waveform peaks for the job (empty until extracted)."""
+    job = _get_job(job_id)
+    return {
+        "job_id": job_id,
+        "waveform": job.get("waveform") or [],
+        "duration": job.get("duration", 0.0),
+    }
+
+
+@app.get("/api/jobs/{job_id}/progress", tags=["Jobs"])
+async def get_progress(job_id: str):
+    """Lightweight progress snapshot for polling/reloads."""
+    job = _get_job(job_id)
+    return {
+        "job_id": job_id,
+        "status": job.get("status"),
+        "progress": job.get("progress") or {},
+        "waveform_ready": bool(job.get("waveform")),
+        "error": job.get("error"),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -711,20 +1119,38 @@ async def download_export(job_id: str, filename: str):
 # ---------------------------------------------------------------------------
 @app.get("/api/events/{job_id}", tags=["Events"])
 async def sse_events(job_id: str):
-    """Server-Sent Events stream for real-time job progress."""
+    """Server-Sent Events stream with snapshot-on-connect and heartbeats."""
     _get_job(job_id)  # validate job exists
-    queue = event_queues.get(job_id, asyncio.Queue())
+    queue = event_queues.get(job_id)
+    if queue is None:
+        queue = asyncio.Queue(maxsize=200)
+        event_queues[job_id] = queue
 
     async def generator() -> AsyncGenerator[str, None]:
-        yield "data: {\"step\": \"connected\", \"progress\": 0}\n\n"
+        snapshot = _snapshot_event(job_id)
+        yield f"data: {json.dumps(snapshot)}\n\n"
+        if snapshot.get("terminal"):
+            return
+
         while True:
             try:
-                event = await asyncio.wait_for(queue.get(), timeout=30)
-                yield f"data: {json.dumps(event)}\n\n"
-                if event.get("progress", 0) >= 100 or event.get("progress", 0) < 0:
-                    break
+                event = await asyncio.wait_for(queue.get(), timeout=15)
             except asyncio.TimeoutError:
-                yield ": heartbeat\n\n"  # SSE keep-alive comment
+                progress = jobs.get(job_id, {}).get("progress") or {}
+                heartbeat = {
+                    "step": "heartbeat",
+                    "progress": float(progress.get("pct", 0) or 0),
+                    "message": "Still working…",
+                    "stage": progress.get("stage", ""),
+                    "heartbeat": True,
+                    "stalled": bool(jobs.get(job_id, {}).get("_stall_warned")),
+                }
+                yield f"data: {json.dumps(heartbeat)}\n\n"
+                continue
+
+            yield f"data: {json.dumps(event)}\n\n"
+            if event.get("terminal"):
+                break
 
     return StreamingResponse(
         generator(),
@@ -732,6 +1158,7 @@ async def sse_events(job_id: str):
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
         },
     )
 
@@ -750,6 +1177,9 @@ async def delete_job(job_id: str):
         shutil.rmtree(export_path, ignore_errors=True)
     except Exception as e:
         logger.warning(f"Could not remove files for {job_id}: {e}")
+    cancel_event = cancel_events.pop(job_id, None)
+    if cancel_event is not None:
+        cancel_event.set()
     del jobs[job_id]
     event_queues.pop(job_id, None)
     return {"job_id": job_id, "deleted": True}

@@ -7,13 +7,13 @@
 import { useRef, useEffect, useCallback, useState } from 'react'
 import {
   Scissors, Sparkles, CheckCheck, BarChart3, Plus, Sliders,
-  RefreshCw, Download, Film, ArrowRight, HelpCircle, Check, FolderPlus, AlertCircle
+  RefreshCw, Download, Film, ArrowRight, HelpCircle, Check, FolderPlus, AlertCircle, X
 } from 'lucide-react'
 import useEditorStore from '../store/editorStore'
 import { useShallow } from 'zustand/react/shallow'
 import {
   checkHealth, transcribeJob, correctJob, analyzeJob,
-  getSegments, updateCuts, openEventStream, pollJobUntil
+  getSegments, updateCuts, openEventStream, pollJobUntil, cancelJob
 } from '../api/client'
 import VideoUploader from '../components/VideoUploader'
 import Dropdown from '../components/Dropdown'
@@ -98,6 +98,28 @@ function Stepper({ id, value, min, max, step = 1, onChange, label }) {
       </button>
     </div>
   )
+}
+
+// ── Completion notification ────────────────────────────────────────────────
+let notifiedJobId = null
+
+function notifyJobDone(jobId, message) {
+  if (notifiedJobId === jobId) return
+  notifiedJobId = jobId
+
+  // Update tab title so the user sees completion even if not looking at the tab
+  document.title = `✅ ${message} — ShapCut`
+
+  // Desktop notification (request permission on first use)
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    new Notification('ShapCut', { body: message, icon: '/logo.png' })
+  } else if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    Notification.requestPermission().then(perm => {
+      if (perm === 'granted') {
+        new Notification('ShapCut', { body: message, icon: '/logo.png' })
+      }
+    })
+  }
 }
 
 // ── AI Clip Rules Dialog (Native <dialog>) ───────────────────────────────────
@@ -241,6 +263,12 @@ const MODELS = [
   { value: 'large-v3', label: 'Large-v3 (Best)' },
 ]
 
+const REEL_ASPECT_OPTIONS = [
+  { value: 'vertical', label: '9:16 Vertical', sub: 'TikTok / Reels / Shorts' },
+  { value: 'horizontal', label: '16:9 Horizontal', sub: 'Original frame' },
+  { value: 'vertical-ai', label: '9:16 AI', sub: 'Face-tracked' },
+]
+
 const TABS = [
   { id: 'captions', label: 'Captions', icon: BarChart3 },
   { id: 'shorts', label: 'Clips', icon: Scissors },
@@ -261,16 +289,20 @@ export default function EditorPage() {
   const [checkingBackend, setCheckingBackend] = useState(false)
 
   const {
-    jobId, status, filename, segments, cuts,
+    jobId, status, filename, segments, cuts, progress,
     videoUrl, modelSize, setModelSize, setCurrentTime, setSegments, setCuts,
-    setStatus, setProgress, addToast, rebuildCutsFromMarked,
+    setStatus, setProgress, setProgressMessage, setStalled, beginProgress, setWaveform,
+    clearSegments, addToast, rebuildCutsFromMarked,
     analysisSettings, appendSegment, reset,
+    reelSettings,
+    setReelSettings,
   } = useEditorStore(useShallow(state => ({
     jobId: state.jobId,
     status: state.status,
     filename: state.filename,
     segments: state.segments,
     cuts: state.cuts,
+    progress: state.progress,
     videoUrl: state.videoUrl,
     modelSize: state.modelSize,
     setModelSize: state.setModelSize,
@@ -279,11 +311,18 @@ export default function EditorPage() {
     setCuts: state.setCuts,
     setStatus: state.setStatus,
     setProgress: state.setProgress,
+    setProgressMessage: state.setProgressMessage,
+    setStalled: state.setStalled,
+    beginProgress: state.beginProgress,
+    setWaveform: state.setWaveform,
+    clearSegments: state.clearSegments,
     addToast: state.addToast,
     rebuildCutsFromMarked: state.rebuildCutsFromMarked,
     analysisSettings: state.analysisSettings,
     appendSegment: state.appendSegment,
     reset: state.reset,
+    reelSettings: state.reelSettings,
+    setReelSettings: state.setReelSettings,
   })))
 
   const hasJob = !!jobId
@@ -350,45 +389,74 @@ export default function EditorPage() {
   const runTranscription = useCallback(async () => {
     if (!jobId) return false
     setStatus('transcribing')
-    setProgress('transcription', 5, 'Starting transcription…')
     setActiveTab('captions')
+    clearSegments()
+    setWaveform([])
+    beginProgress('transcription', 2, 'Preparing video…', 'prepare')
 
-    const es = openEventStream(jobId, (ev) => {
-      if (ev.step === 'transcription') {
-        if (ev.progress >= 0) {
-          setProgress('transcription', ev.progress, ev.message)
-        } else if (ev.message) {
-          useEditorStore.setState(s => ({
-            progress: { ...s.progress, message: ev.message }
-          }))
-        }
-      } else if (ev.step === 'transcription_segment' && ev.segment) {
-        appendSegment(ev.segment)
-      }
-    }, () => {
-      setProgress('transcription', -1, 'Reconnecting to AI engine…')
-    })
-
+    let es = null
     try {
+      // Reset server progress *before* connecting so the first snapshot is not
+      // a stale terminal event from a previous run.
       await transcribeJob(jobId, { modelSize })
+
+      es = openEventStream(jobId, (ev) => {
+        // The waveform arrives as soon as audio extraction finishes.
+        if (Array.isArray(ev.waveform) && ev.waveform.length) {
+          setWaveform(ev.waveform)
+        }
+        if (ev.step === 'transcription') {
+          if (ev.stalled) {
+            setStalled(true)
+          } else if (ev.progress >= 0) {
+            setProgress('transcription', ev.progress, ev.message, ev.stage)
+          } else if (ev.message) {
+            setProgressMessage(ev.message, ev.stage)
+          }
+        } else if (ev.step === 'transcription_segment' && ev.segment) {
+          appendSegment(ev.segment)
+        } else if (ev.step === 'heartbeat') {
+          setStalled(Boolean(ev.stalled))
+        }
+      }, () => {
+        setProgressMessage('Reconnecting to the local engine…')
+      })
+
       const job = await pollJobUntil(
         jobId,
-        j => ['transcribed', 'error'].includes(j.status)
+        j => ['transcribed', 'error', 'cancelled'].includes(j.status)
       )
-      if (job.status !== 'transcribed') throw new Error(job.error || 'Transcription failed')
+
+      if (job.status === 'cancelled') {
+        setStatus('cancelled')
+        addToast('info', 'Transcription cancelled')
+        return false
+      }
+      if (job.status !== 'transcribed') {
+        throw new Error(job.error || 'Transcription failed')
+      }
+
+      if (Array.isArray(job.waveform) && job.waveform.length) {
+        setWaveform(job.waveform)
+      }
       const seg = await getSegments(jobId)
       setSegments(seg.segments || [])
       setStatus('transcribed')
       addToast('success', `Captions ready — ${seg.segments?.length || 0} lines`)
+      notifyJobDone(jobId, `Captions ready — ${seg.segments?.length || 0} lines`)
       return true
     } catch (err) {
       addToast('error', `Transcription failed: ${err.message}`)
       setStatus('error')
       return false
     } finally {
-      es.close()
+      clearLiveSegment()
+      if (es) es.close()
     }
-  }, [jobId, modelSize, setStatus, setProgress, addToast, setSegments, appendSegment])
+  }, [
+    jobId, modelSize, setStatus, setProgress, setProgressMessage, setStalled, beginProgress,
+    setWaveform, clearSegments, addToast, setSegments, appendSegment, clearLiveSegment,
+  ])
 
   // Auto-start transcription once per uploaded job
   useEffect(() => {
@@ -401,14 +469,20 @@ export default function EditorPage() {
   const runCorrection = useCallback(async () => {
     if (!jobId || !useEditorStore.getState().segments.length) return false
     setStatus('correcting')
-    setProgress('correction', 10, 'Cleaning captions…')
+    beginProgress('correction', 10, 'Cleaning captions…', 'correct')
 
-    const es = openEventStream(jobId, (ev) => {
-      if (ev.step === 'correction') setProgress('correction', ev.progress, ev.message)
-    })
-
+    let es = null
     try {
+      // Reset the server step before connecting so a stale terminal snapshot
+      // from a previous run cannot close the stream immediately.
       await correctJob(jobId)
+
+      es = openEventStream(jobId, (ev) => {
+        if (ev.step === 'correction' && ev.progress >= 0) {
+          setProgress('correction', ev.progress, ev.message, ev.stage)
+        }
+      }, () => setProgressMessage('Reconnecting to the local engine…'))
+
       const job = await pollJobUntil(
         jobId,
         j => ['corrected', 'error'].includes(j.status)
@@ -424,26 +498,31 @@ export default function EditorPage() {
       setStatus('error')
       return false
     } finally {
-      es.close()
+      if (es) es.close()
     }
-  }, [jobId, setStatus, setProgress, addToast, setSegments])
+  }, [jobId, setStatus, setProgress, setProgressMessage, beginProgress, addToast, setSegments])
 
   const runAnalysis = useCallback(async (settings = analysisSettings) => {
     if (!jobId || !useEditorStore.getState().segments.length) return false
     setStatus('analyzing')
-    setProgress('analysis', 10, 'Scoring impactful moments…')
+    beginProgress('analysis', 10, 'Scoring impactful moments…', 'analyze')
 
-    const es = openEventStream(jobId, (ev) => {
-      if (ev.step === 'analysis') setProgress('analysis', ev.progress, ev.message)
-    })
-
+    let es = null
     try {
+      // Reset the server step before connecting (see runCorrection).
       await analyzeJob(jobId, {
         impactThreshold: settings.threshold,
         minDuration: settings.minDuration,
         maxDuration: settings.maxDuration,
         maxShorts: settings.maxShorts,
       })
+
+      es = openEventStream(jobId, (ev) => {
+        if (ev.step === 'analysis' && ev.progress >= 0) {
+          setProgress('analysis', ev.progress, ev.message, ev.stage)
+        }
+      }, () => setProgressMessage('Reconnecting to the local engine…'))
+
       const job = await pollJobUntil(
         jobId,
         j => ['analyzed', 'error'].includes(j.status)
@@ -461,9 +540,9 @@ export default function EditorPage() {
       setStatus('error')
       return false
     } finally {
-      es.close()
+      if (es) es.close()
     }
-  }, [jobId, analysisSettings, setStatus, setProgress, addToast, setSegments, setCuts])
+  }, [jobId, analysisSettings, setStatus, setProgress, setProgressMessage, beginProgress, addToast, setSegments, setCuts])
 
   // Single guided action: clean captions (if not yet cleaned) + find viral clips
   const runSmartFindClips = useCallback(async () => {
@@ -587,7 +666,15 @@ export default function EditorPage() {
       return (
         <div className="bar-busy-pill" role="status">
           <div className="spinner" aria-hidden="true" />
-          <span>Working…</span>
+          <span>Working… {progress.message}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => cancelJob(jobId)}
+            title="Cancel"
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
         </div>
       )
     }
@@ -753,7 +840,7 @@ export default function EditorPage() {
               <div className="import-config-card">
                 <div className="import-config-row">
                   <div className="import-config-copy">
-                    <span className="import-config-label">Caption accuracy</span>
+                    <span className="import-config-label">Caption model</span>
                     <span className="import-config-hint">Tiny is fastest; Large-v3 is best for noisy audio</span>
                   </div>
                   <Dropdown
@@ -762,6 +849,79 @@ export default function EditorPage() {
                     options={MODELS}
                     className="import-model-dropdown"
                   />
+                </div>
+
+                <div className="import-config-row">
+                  <div className="import-config-copy">
+                    <span className="import-config-label">Reel aspect ratio</span>
+                    <span className="import-config-hint">9:16 for TikTok/Reels/Shorts</span>
+                  </div>
+                  <Dropdown
+                    value={reelSettings.aspectRatio}
+                    onChange={v => setReelSettings({ aspectRatio: v })}
+                    options={REEL_ASPECT_OPTIONS}
+                    className="import-model-dropdown"
+                  />
+                </div>
+
+                <div className="import-config-row">
+                  <div className="import-config-copy">
+                    <span className="import-config-label">Min clip length</span>
+                    <span className="import-config-hint">Seconds per short</span>
+                  </div>
+                  <Stepper
+                    id="reel-min-duration"
+                    value={reelSettings.minDuration}
+                    min={5}
+                    max={120}
+                    step={5}
+                    label="Min clip length"
+                    onChange={v => setReelSettings({ minDuration: v })}
+                  />
+                </div>
+
+                <div className="import-config-row">
+                  <div className="import-config-copy">
+                    <span className="import-config-label">Max clip length</span>
+                    <span className="import-config-hint">Seconds per short</span>
+                  </div>
+                  <Stepper
+                    id="reel-max-duration"
+                    value={reelSettings.maxDuration}
+                    min={15}
+                    max={300}
+                    step={5}
+                    label="Max clip length"
+                    onChange={v => setReelSettings({ maxDuration: v })}
+                  />
+                </div>
+
+                <div className="import-config-row">
+                  <div className="import-config-copy">
+                    <span className="import-config-label">Max reels</span>
+                    <span className="import-config-hint">How many clips to surface</span>
+                  </div>
+                  <Stepper
+                    id="reel-max-shorts"
+                    value={reelSettings.maxShorts}
+                    min={1}
+                    max={20}
+                    step={1}
+                    label="Max reels"
+                    onChange={v => setReelSettings({ maxShorts: v })}
+                  />
+                </div>
+
+                <div className="import-config-row import-config-row--toggle">
+                  <label className="import-config-toggle">
+                    <input
+                      type="checkbox"
+                      checked={reelSettings.burnSubtitles}
+                      onChange={e => setReelSettings({ burnSubtitles: e.target.checked })}
+                    />
+                    <span>Burn subtitles into reels</span>
+                  </label>
+                  <span className="import-config-hint">Captions baked into the exported video</span>
                 </div>
               </div>
             </div>
@@ -873,7 +1033,7 @@ export default function EditorPage() {
                           <div className="empty-state">
                             <div className="spinner" style={{ width: 28, height: 28 }} aria-hidden="true" />
                             <h3>Transcribing audio…</h3>
-                            <p>Live captions will appear here as they are detected.</p>
+                            <p>{progress.message || 'Live captions will appear here as they are detected.'}</p>
                           </div>
                         ) : (
                           <div className="empty-state">

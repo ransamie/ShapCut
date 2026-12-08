@@ -12,8 +12,8 @@
   border: 1px solid var(--color-border-hover);
   border-radius: var(--radius-lg);
   padding: 16px 18px;
-  min-width: 300px;
-  max-width: 360px;
+  min-width: 320px;
+  max-width: 400px;
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
@@ -42,9 +42,84 @@
 .modal-message {
   font-size: 0.78rem;
   color: var(--color-text-muted);
+  line-height: 1.35;
+}
+
+/* Stage chips: Audio → Model → Load → Speech → Save */
+.modal-stages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.modal-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  padding: 3px 5px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--color-text-dim);
+  background: var(--color-surface-2);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  justify-content: center;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.modal-stage-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.modal-stage.active {
+  color: var(--color-accent-light);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.modal-stage.done {
+  color: var(--color-green);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.modal-warning {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--color-yellow, #f59e0b);
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.modal-error {
+  margin: 0;
+  color: var(--color-red, #ef4444);
+  font-size: 0.72rem;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+
+.modal-cancel {
+  color: var(--color-text-muted);
+}
+
+.modal-cancel:hover:not(:disabled) {
+  color: var(--color-red, #ef4444);
 }
 
 .modal-meta-row {

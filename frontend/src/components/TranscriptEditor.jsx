@@ -19,7 +19,7 @@ function formatTime(sec) {
   return `${m}:${s}`
 }
 
-function SegmentRow({ seg, isActive, videoRef }) {
+function SegmentRow({ seg, isActive, isLive, videoRef }) {
   const [editing, setEditing] = useState(false)
   const [editText, setEditText] = useState('')
   const { jobId, toggleSegmentMark, updateSegmentText, setCurrentTime, selectSegment, selectedSegmentId } = useEditorStore()
@@ -79,7 +79,8 @@ function SegmentRow({ seg, isActive, videoRef }) {
   return (
     <div
       ref={rowRef}
-      className={`segment-row ${impactClass} ${isActive ? 'active' : ''} ${isSelected ? 'selected' : ''} ${seg.is_marked ? 'marked' : ''}`}
+      data-segment-id={seg.id}
+      className={`segment-row ${impactClass} ${isActive ? 'active' : ''} ${isSelected ? 'selected' : ''} ${seg.is_marked ? 'marked' : ''} ${isLive ? 'live' : ''}`}
       onClick={handleClick}
       role="button"
       tabIndex={0}
@@ -99,6 +100,7 @@ function SegmentRow({ seg, isActive, videoRef }) {
 
       {/* Timecode */}
       <span className="seg-time">{formatTime(seg.start)}</span>
+      {isLive && <span className="live-dot" aria-hidden="true" />}
 
       {/* Text / editor */}
       <div className="seg-text-wrap">
@@ -142,12 +144,23 @@ function SegmentRow({ seg, isActive, videoRef }) {
 }
 
 export default function TranscriptEditor({ videoRef }) {
-  const { segments, currentTime } = useEditorStore()
+  const { segments, currentTime, liveSegmentId, status } = useEditorStore()
+  const listRef = useRef(null)
 
   const activeId = segments.reduce((closest, seg) => {
     if (seg.start <= currentTime && seg.end > currentTime) return seg.id
     return closest
   }, null)
+
+  // Auto-scroll the transcript feed to the newest segment as it arrives
+  // during live transcription, so the user's eye is drawn to new lines.
+  useEffect(() => {
+    if (status !== 'transcribing' || !liveSegmentId || !listRef.current) return
+    const row = listRef.current.querySelector(`[data-segment-id="${liveSegmentId}"]`)
+    if (row) {
+      row.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [liveSegmentId, status])
 
   if (!segments.length) {
     return (
@@ -165,12 +178,13 @@ export default function TranscriptEditor({ videoRef }) {
           {segments.filter(s => s.is_marked).length} marked
         </span>
       </div>
-      <div className="transcript-list">
+      <div className="transcript-list" ref={listRef}>
         {segments.map(seg => (
           <SegmentRow
             key={seg.id}
             seg={seg}
             isActive={seg.id === activeId}
+            isLive={seg.id === liveSegmentId}
             videoRef={videoRef}
           />
         ))}

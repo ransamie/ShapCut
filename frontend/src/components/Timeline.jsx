@@ -26,6 +26,64 @@ const TimelinePlayhead = ({ duration, localScrubTime }) => {
   )
 }
 
+const TimelineWaveform = ({ peaks, transcribing }) => {
+  const canvasRef = useRef(null)
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const draw = () => {
+      const rect = canvas.getBoundingClientRect()
+      const width = Math.max(1, Math.floor(rect.width))
+      const height = Math.max(1, Math.floor(rect.height))
+      const dpr = window.devicePixelRatio || 1
+
+      canvas.width = Math.floor(width * dpr)
+      canvas.height = Math.floor(height * dpr)
+
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, width, height)
+
+      if (!peaks?.length) return
+
+      const mid = height / 2
+      const step = 2
+      const barWidth = 1.4
+      const gradient = ctx.createLinearGradient(0, 0, 0, height)
+      gradient.addColorStop(0, 'rgba(56, 189, 248, 0.72)')
+      gradient.addColorStop(0.5, 'rgba(148, 163, 184, 0.55)')
+      gradient.addColorStop(1, 'rgba(56, 189, 248, 0.72)')
+      ctx.fillStyle = gradient
+
+      for (let x = 0; x < width; x += step) {
+        const idx = Math.min(peaks.length - 1, Math.floor((x / width) * peaks.length))
+        const amp = Math.pow(peaks[idx], 0.7)
+        const barHeight = Math.max(1.5, amp * height * 0.9)
+        ctx.fillRect(x, mid - barHeight / 2, barWidth, barHeight)
+      }
+    }
+
+    draw()
+    const observer = new ResizeObserver(draw)
+    if (canvas.parentElement) observer.observe(canvas.parentElement)
+    return () => observer.disconnect()
+  }, [peaks])
+
+  return (
+    <>
+      <canvas ref={canvasRef} className="timeline-waveform" aria-hidden="true" />
+      {!peaks?.length && transcribing && (
+        <div className="timeline-waveform-loading" aria-hidden="true">
+          <span>Listening for audio…</span>
+        </div>
+      )}
+    </>
+  )
+}
+
 const TimelineAutoScroll = ({ duration, zoomLevel, scrollRef, trackRef, isManuallyScrolling }) => {
   const currentTime = useEditorStore(state => state.currentTime)
   
@@ -49,10 +107,15 @@ const TimelineAutoScroll = ({ duration, zoomLevel, scrollRef, trackRef, isManual
 }
 
 export default function Timeline({ videoRef }) {
-  const { segments, cuts, duration, setCurrentTime, setIsGlobalScrubbing, updateCutBounds } = useEditorStore(useShallow(state => ({
+  const {
+    segments, cuts, duration, waveform, status,
+    setCurrentTime, setIsGlobalScrubbing, updateCutBounds,
+  } = useEditorStore(useShallow(state => ({
     segments: state.segments,
     cuts: state.cuts,
     duration: state.duration,
+    waveform: state.waveform,
+    status: state.status,
     setCurrentTime: state.setCurrentTime,
     setIsGlobalScrubbing: state.setIsGlobalScrubbing,
     updateCutBounds: state.updateCutBounds
@@ -231,6 +294,9 @@ export default function Timeline({ videoRef }) {
           aria-label="Video timeline"
           style={{ width: `${zoomLevel * 100}%` }}
         >
+          {/* Audio waveform (arrives right after audio extraction) */}
+          <TimelineWaveform peaks={waveform} transcribing={status === 'transcribing'} />
+
           {/* Segment impact bands */}
           {segments.map(seg => {
             if (!duration) return null
