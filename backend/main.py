@@ -125,7 +125,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ShapCut API",
     description="AI-powered video editor backend",
-    version="1.21",
+    version="1.2.1",
     lifespan=lifespan,
 )
 
