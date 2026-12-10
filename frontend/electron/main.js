@@ -41,8 +41,13 @@ function createWindow(onReady = null) {
 
   if (app.isPackaged) {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+    // Open DevTools in debug mode so we can see frontend errors
+    if (process.env.SHAPCUT_DEBUG === '1') {
+      mainWindow.webContents.openDevTools()
+    }
   } else {
     mainWindow.loadURL('http://localhost:5173')
+    mainWindow.webContents.openDevTools()
   }
 
   return mainWindow
