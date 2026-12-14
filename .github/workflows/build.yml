@@ -117,11 +117,13 @@ jobs:
             frontend/dist_electron/*.AppImage
 
       - name: Publish Release
+        if: matrix.os == 'ubuntu-latest'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           TAG="${{ needs.prepare.outputs.tag }}"
-          if [ "$(gh release view "$TAG" --json isDraft -q .isDraft)" = "true" ]; then
+          IS_DRAFT=$(gh release view "$TAG" --json isDraft -q .isDraft)
+          if [ "$IS_DRAFT" = "true" ]; then
             gh release edit "$TAG" --draft=false --latest
           fi
