@@ -102,9 +102,7 @@ jobs:
 
       - name: Build Electron App
         working-directory: ./frontend
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --publish always
+        run: npx electron-builder
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -115,6 +113,22 @@ jobs:
             frontend/dist_electron/*.dmg
             frontend/dist_electron/*.zip
             frontend/dist_electron/*.AppImage
+
+      - name: Upload Release Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          for file in frontend/dist_electron/*; do
+            case "$file" in
+              *.yml|*.yml.blockmap) continue ;;
+            esac
+            if [ -f "$file" ]; then
+              echo "Uploading $(basename $file) to $TAG"
+              gh release upload "$TAG" "$file" --clobber
+            fi
+          done
 
       - name: Publish Release
         if: matrix.os == 'ubuntu-latest'
