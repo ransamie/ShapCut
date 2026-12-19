@@ -117,6 +117,7 @@ jobs:
             frontend/dist_electron/*.AppImage
 
       - name: Upload Release Assets
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
