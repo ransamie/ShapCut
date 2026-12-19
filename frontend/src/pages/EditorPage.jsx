@@ -450,12 +450,12 @@ export default function EditorPage() {
       setStatus('error')
       return false
     } finally {
-      clearLiveSegment()
+      useEditorStore.getState().clearLiveSegment()
       if (es) es.close()
     }
   }, [
     jobId, modelSize, setStatus, setProgress, setProgressMessage, setStalled, beginProgress,
-    setWaveform, clearSegments, addToast, setSegments, appendSegment, clearLiveSegment,
+    setWaveform, clearSegments, addToast, setSegments, appendSegment,
   ])
 
   // Auto-start transcription once per uploaded job
