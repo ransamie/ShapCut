@@ -8,18 +8,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const userAgent = window.navigator.userAgent.toLowerCase();
     let detectedOS = 'windows'; // default fallback
     let osName = 'Windows';
-    let downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-Setup-1.1.0.exe';
+    let downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-Setup-1.2.1.exe';
     let fileExt = '.exe';
 
     if (userAgent.indexOf('mac') !== -1) {
         detectedOS = 'mac';
         osName = 'macOS';
-        downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-1.1.0-arm64.dmg';
+        downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-1.2.1-arm64.dmg';
         fileExt = '.dmg';
     } else if (userAgent.indexOf('linux') !== -1 || userAgent.indexOf('x11') !== -1) {
         detectedOS = 'linux';
         osName = 'Linux';
-        downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-1.1.0.AppImage';
+        downloadHref = 'https://github.com/ransamie/ShapCut/releases/latest/download/ShapCut-1.2.1.AppImage';
         fileExt = '.AppImage';
     }
 
@@ -112,6 +112,14 @@ document.addEventListener('DOMContentLoaded', () => {
         })
         .then(data => {
             if (!data || !data.assets) return;
+
+            // Keep every visible version label in sync with the latest
+            // release so the page never advertises an outdated version.
+            if (data.tag_name) {
+                document.querySelectorAll('.version-text').forEach(el => {
+                    el.textContent = data.tag_name;
+                });
+            }
 
             const winAsset = data.assets.find(a => a.name.endsWith('.exe'));
             const macAsset = data.assets.find(a => a.name.endsWith('.dmg'));
