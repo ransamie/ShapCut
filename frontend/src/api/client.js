@@ -184,6 +184,66 @@ export async function pollJobUntil(jobId, condition, { interval = 1500, timeout 
 
 // ---------- SSE — auto-reconnecting ----------
 
+/**
+ * Minimal EventSource replacement for Electron builds where the renderer
+ * deletes the global EventSource (electron/electron#44458: with
+ * nodeIntegration enabled, Electron 29–32 remove the browser API).
+ * Built on fetch + ReadableStream, which are always present in the renderer.
+ */
+export class FetchEventSource {
+  constructor(url) {
+    this.onmessage = null
+    this.onerror = null
+    this._closed = false
+    this._controller = new AbortController()
+    this._run(url)
+  }
+
+  async _run(url) {
+    try {
+      const resp = await fetch(url, {
+        headers: { Accept: 'text/event-stream' },
+        signal: this._controller.signal,
+      })
+      if (!resp.ok || !resp.body) throw new Error(`SSE connection failed (${resp.status})`)
+      const reader = resp.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      while (!this._closed) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let sep
+        while ((sep = buffer.indexOf('\n\n')) !== -1) {
+          const chunk = buffer.slice(0, sep)
+          buffer = buffer.slice(sep + 2)
+          const data = chunk
+            .split('\n')
+            .filter(line => line.startsWith('data:'))
+            .map(line => line.slice(5).trimStart())
+            .join('\n')
+          if (data && this.onmessage) this.onmessage({ data })
+        }
+      }
+      if (!this._closed) throw new Error('SSE stream ended')
+    } catch (err) {
+      if (this._closed) return
+      if (this.onerror) this.onerror(err)
+    }
+  }
+
+  close() {
+    this._closed = true
+    this._controller.abort()
+  }
+}
+
+function createEventSource(url) {
+  return typeof EventSource !== 'undefined'
+    ? new EventSource(url)
+    : new FetchEventSource(url)
+}
+
 export function openEventStream(jobId, onEvent, onReconnect) {
   let es = null
   let closed = false
@@ -192,7 +252,7 @@ export function openEventStream(jobId, onEvent, onReconnect) {
 
   function connect() {
     if (closed) return
-    es = new EventSource(`${BASE}/events/${jobId}`)
+    es = createEventSource(`${BASE}/events/${jobId}`)
 
     es.onmessage = (e) => {
       try {
