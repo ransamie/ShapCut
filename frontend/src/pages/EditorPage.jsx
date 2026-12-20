@@ -386,6 +386,31 @@ export default function EditorPage() {
   }, [])
 
   // ── Pipeline steps ───────────────────────────────────────────────────────
+  // '' = auto-detect. Whisper's detection can mislabel accented speech, so
+  // the user can pin the spoken language explicitly.
+  const [captionLanguage, setCaptionLanguage] = useState('')
+  const languageOptions = [
+    { value: '', label: 'Auto-detect' },
+    { value: 'en', label: 'English' },
+    { value: 'es', label: 'Spanish' },
+    { value: 'fr', label: 'French' },
+    { value: 'pt', label: 'Portuguese' },
+    { value: 'de', label: 'German' },
+    { value: 'it', label: 'Italian' },
+    { value: 'nl', label: 'Dutch' },
+    { value: 'pl', label: 'Polish' },
+    { value: 'ru', label: 'Russian' },
+    { value: 'tr', label: 'Turkish' },
+    { value: 'ar', label: 'Arabic' },
+    { value: 'hi', label: 'Hindi' },
+    { value: 'id', label: 'Indonesian' },
+    { value: 'sw', label: 'Swahili' },
+    { value: 'yo', label: 'Yoruba' },
+    { value: 'zh', label: 'Chinese' },
+    { value: 'ja', label: 'Japanese' },
+    { value: 'ko', label: 'Korean' },
+  ]
+
   const runTranscription = useCallback(async () => {
     if (!jobId) return false
     setStatus('transcribing')
@@ -398,7 +423,7 @@ export default function EditorPage() {
     try {
       // Reset server progress *before* connecting so the first snapshot is not
       // a stale terminal event from a previous run.
-      await transcribeJob(jobId, { modelSize })
+      await transcribeJob(jobId, { modelSize, language: captionLanguage || null })
 
       es = openEventStream(jobId, (ev) => {
         // The waveform arrives as soon as audio extraction finishes.
@@ -455,7 +480,7 @@ export default function EditorPage() {
     }
   }, [
     jobId, modelSize, setStatus, setProgress, setProgressMessage, setStalled, beginProgress,
-    setWaveform, clearSegments, addToast, setSegments, appendSegment,
+    setWaveform, clearSegments, addToast, setSegments, appendSegment, captionLanguage,
   ])
 
   // Auto-start transcription once per uploaded job
@@ -853,6 +878,19 @@ export default function EditorPage() {
 
                 <div className="import-config-row">
                   <div className="import-config-copy">
+                    <span className="import-config-label">Caption language</span>
+                    <span className="import-config-hint">Pin it if auto-detect picks the wrong language</span>
+                  </div>
+                  <Dropdown
+                    value={captionLanguage}
+                    onChange={setCaptionLanguage}
+                    options={languageOptions}
+                    className="import-model-dropdown"
+                  />
+                </div>
+
+                <div className="import-config-row">
+                  <div className="import-config-copy">
                     <span className="import-config-label">Reel aspect ratio</span>
                     <span className="import-config-hint">9:16 for TikTok/Reels/Shorts</span>
                   </div>
@@ -957,6 +995,16 @@ export default function EditorPage() {
                         value={modelSize}
                         onChange={setModelSize}
                         options={MODELS}
+                        className="bar-dropdown"
+                      />
+                    </div>
+
+                    <div className="bar-control">
+                      <span className="bar-label">Language</span>
+                      <Dropdown
+                        value={captionLanguage}
+                        onChange={setCaptionLanguage}
+                        options={languageOptions}
                         className="bar-dropdown"
                       />
                     </div>
