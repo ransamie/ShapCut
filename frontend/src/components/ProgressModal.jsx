@@ -2,6 +2,7 @@
  * ProgressModal — Compact floating progress card shown during active AI/FFmpeg tasks.
  */
 import { useEffect, useRef, useState } from 'react'
+import { ChevronDown } from 'lucide-react'
 import useEditorStore from '../store/editorStore'
 import { cancelJob } from '../api/client'
 import './ProgressModal.css'
@@ -45,6 +46,8 @@ export default function ProgressModal() {
   const [now, setNow] = useState(Date.now())
   const [cancelRequested, setCancelRequested] = useState(false)
   const [cancelError, setCancelError] = useState('')
+  const [collapsed, setCollapsed] = useState(false)
+  const wasActiveRef = useRef(false)
 
   const pct = Math.max(0, Math.min(100, progress.pct || 0))
 
@@ -59,6 +62,12 @@ export default function ProgressModal() {
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 3000)
     return () => clearInterval(timer)
+  }, [isActive])
+
+  // Expand again whenever a new task starts.
+  useEffect(() => {
+    if (isActive && !wasActiveRef.current) setCollapsed(false)
+    wasActiveRef.current = isActive
   }, [isActive])
 
   useEffect(() => {
@@ -109,6 +118,22 @@ export default function ProgressModal() {
     }
   }
 
+  if (collapsed) {
+    return (
+      <aside className="progress-widget-container" aria-label="Task progress">
+        <button
+          type="button"
+          className="progress-mini"
+          onClick={() => setCollapsed(false)}
+          title={`${label} — ${pct.toFixed(0)}% (click to expand)`}
+        >
+          <div className="spinner" aria-hidden="true" />
+          <span>{pct.toFixed(0)}%</span>
+        </button>
+      </aside>
+    )
+  }
+
   return (
     <aside className="progress-widget-container" aria-label="Task progress">
       <div className="modal-card animate-fade-in">
@@ -120,6 +145,15 @@ export default function ProgressModal() {
               {progress.message || 'Working locally…'}
             </p>
           </div>
+          <button
+            type="button"
+            className="modal-hide-btn"
+            onClick={() => setCollapsed(true)}
+            aria-label="Hide progress"
+            title="Hide progress"
+          >
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
         </div>
 
         {progress.step === 'transcription' && activeStage >= 0 && (

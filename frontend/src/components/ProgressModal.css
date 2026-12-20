@@ -33,6 +33,46 @@
   min-width: 0;
 }
 
+.modal-hide-btn {
+  margin-left: auto;
+  align-self: flex-start;
+  background: none;
+  border: none;
+  color: var(--color-text-dim);
+  cursor: pointer;
+  padding: 3px;
+  border-radius: 4px;
+  display: inline-flex;
+}
+
+.modal-hide-btn:hover {
+  color: var(--color-text);
+  background: var(--color-surface-2);
+}
+
+/* Collapsed pill: keeps progress glanceable without covering the timeline */
+.progress-mini {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-hover);
+  color: var(--color-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  box-shadow: var(--shadow-lg);
+}
+
+.progress-mini:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent-light);
+}
+
 .modal-title {
   font-size: 0.9rem;
   font-weight: 700;
